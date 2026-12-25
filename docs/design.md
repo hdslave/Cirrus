@@ -36,10 +36,11 @@ The recording is kept as 16-bit numbers, which is what the memory allows. Three 
 
 ## Levels
 
-The wet sound meets a limiter that starts to act at 0.9. After a short peak the level is back within half a second, so a
-drum hit does not hold down what follows. A second, slower follower keeps the level of a sound that stays loud even
-between its waves: a 60 Hz tone at twice the limit has 92 dB less distortion than tone. What is faster than the limiter,
-and what builds up in the reverb, bends towards 2 instead of going on without end. Nothing up to 1 is touched.
+The wet sound meets a limiter that holds it at 0.9. It begins softly at 0.8, because a hard corner would tick when a
+sound first gets that loud. After a short peak the level is back within half a second, so a drum hit does not hold down
+what follows. A second, slower follower keeps the level of a sound that stays loud even between its waves: a 60 Hz tone at
+twice the limit has 92 dB less distortion than tone. What is faster than the limiter, and what builds up in the reverb,
+bends towards 2 instead of going on without end. Nothing up to 0.8 is touched.
 
 Grains that overlap add up. Those that play different things add up like noise, and the modules' own rule, one over the root
 of their number, keeps that level. Those that read the same place at the same moment are in step and add up in full: up to

@@ -1497,6 +1497,33 @@ void testQuickMoves()
     }
 }
 
+// A sound that gets loud is turned down without a corner in its wave, which would tick.
+void testSoftCeiling()
+{
+    double most = 0.0;
+    for (const double hertz : {60.0, 131.0, 330.0})
+        for (const double top : {1.0, 1.2, 1.6})
+        {
+            Limiter limiter;
+            limiter.init(static_cast<float>(kRate), 0.9f);
+            std::vector<float> out;
+            alignas(16) float l[kBlock], r[kBlock];
+            for (int block = 0; block < 700; ++block)
+            {
+                for (int k = 0; k < kBlock; ++k)
+                {
+                    const double t = (block * kBlock + k) / kRate, swell = std::min(t / 0.4, 1.0);
+                    l[k] = r[k] = static_cast<float>(top * swell * std::sin(2.0 * 3.141592653589793 * hertz * t));
+                }
+                limiter.process(l, r);
+                out.insert(out.end(), l, l + kBlock);
+            }
+            for (size_t i = 0; i + 4 < out.size(); ++i)
+                most = std::max(most, std::fabs(static_cast<double>(out[i]) - 4.0 * out[i + 1] + 6.0 * out[i + 2] - 4.0 * out[i + 3] + out[i + 4]));
+        }
+    check(most < 0.0015, f("a sound that gets loud is turned down without a corner: %.5f", most));
+}
+
 // A choke ends everything within 3 ms, without a step, and a live input can be heard again after it.
 void testChokeEnds()
 {
@@ -2070,7 +2097,7 @@ int main(int argc, char** argv)
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
         testRest, testNotesOnlyPlay, testEvenGrains, testGrainsKeepLevel, testMovedSpectrum, testSpectrumNeverMute, testQuickMoves,
-        testChokeEnds, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
+        testChokeEnds, testSoftCeiling, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())

@@ -214,9 +214,11 @@ struct Limiter
         for (const float m : most)
             top = std::max(top, m);
         held += top > held ? holds * (top - held) : -lets * held;
+        // It begins softly, from a little below the ceiling: a corner there would tick when a sound first gets that loud.
+        constexpr float kKnee = 0.1f;
         constexpr float kRise = 0.1f, kRise4 = 0.3439f, kSmooth = 0.5f, kSmooth4 = 0.9375f; // over one frame, over four
         float p = peak, s = smooth;
-        if (std::max(top, std::max(p, s)) <= ceiling)
+        if (std::max(top, std::max(p, s)) <= ceiling - kKnee)
         {
             // Nothing in this block can be turned down, so following it four frames at a time is enough.
             for (const float m : most)
@@ -243,10 +245,12 @@ struct Limiter
         float unused;
         apart(p2, peak, unused);
         smooth = level[kBlock - 1];
-        const F4 c = splat(ceiling);
+        const F4 c = splat(ceiling), zero = splat(0.0f), wide = splat(2.0f * kKnee), bend = splat(1.0f / (4.0f * kKnee));
+        const F4 from = splat(ceiling - kKnee);
         for (int k = 0; k < kBlock; k += 4)
         {
-            const F4 gain = ratioOf(c, vmax(load(level + k), c));
+            const F4 above = vmax(load(level + k) - from, zero), knee = vmin(above, wide);
+            const F4 gain = ratioOf(c, c + knee * knee * bend + (above - knee));
             store(l + k, load(l + k) * gain);
             store(r + k, load(r + k) * gain);
         }
