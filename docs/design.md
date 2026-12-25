@@ -190,8 +190,10 @@ The look is a plain instrument with a window to the sky:
   same wave in steps. Tape: a cassette. Worn: a cassette that is warped, as its pitch is. Freeze: ice. Seed: one grain.
 - Every colour is exact in 16 bits (5, 6 and 5), so the page looks the same on either kind of screen.
 
-The cloud banks are drawn from their upper edge: every dome lowers the edge of its columns (`Skyline`), then each row is
-filled once with all the layers (`Canvas::banks`). Drawing the discs one over the other paints the same pixels again and again.
+The cloud banks are drawn from their upper edge: every dome lowers the edge of its columns (`Skyline`), then `Canvas::banks`
+paints strips of eight columns, and each layer only down to where a layer in front of it is whole. Drawing the discs one over
+the other paints the same pixels again and again. `Canvas::ribbon` goes by strips as well. `testShapes` compares both with a
+painter that takes one pixel after the other.
 
 `Weather` moves the sky. The engine tells the place of its tape in steps of 512 frames, 11.6 ms, which is uneven against
 pictures 33 ms apart. So the clouds run on by the host's clock at the speed of the tape and are drawn gently towards the

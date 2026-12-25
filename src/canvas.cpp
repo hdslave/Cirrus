@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <type_traits>
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -116,7 +115,7 @@ void Canvas::row(int y, float l0, float l1, float r0, float r1, uint32_t ink, in
     };
     edge(first, a);
     if (strength >= 256)
-        fill({a, y, b - a, 1}, ink);
+        std::fill(px_ + y * stride_ + a, px_ + y * stride_ + b, ink);
     else
         for (int x = a; x < b; ++x)
             blend(x, y, ink, static_cast<unsigned>(strength));
@@ -267,52 +266,100 @@ void Skyline::dome(float cx, float cy, float radius)
 
 namespace
 {
+constexpr int kStrip = 8; // columns that are painted together
+
+#if defined(__ARM_NEON)
+// Ink over eight pixels of a row, `a` 256ths of it on each: the same rounding as over().
+struct Brush
+{
+    uint8x8_t blue, green, red;
+    explicit Brush(uint32_t ink)
+        : blue(vdup_n_u8(static_cast<uint8_t>(ink))), green(vdup_n_u8(static_cast<uint8_t>(ink >> 8))), red(vdup_n_u8(static_cast<uint8_t>(ink >> 16)))
+    {
+    }
+    static uint8x8_t mixed(uint8x8_t pixel, uint8x8_t ink, uint16x8_t a)
+    {
+        return vshrn_n_u16(vmlaq_u16(vshll_n_u8(pixel, 8), vsubl_u8(ink, pixel), a), 8);
+    }
+    void paint(uint32_t* out, uint16x8_t a) const
+    {
+        uint8_t* const bytes = reinterpret_cast<uint8_t*>(out);
+        uint8x8x4_t p = vld4_u8(bytes);
+        p.val[0] = mixed(p.val[0], blue, a);
+        p.val[1] = mixed(p.val[1], green, a);
+        p.val[2] = mixed(p.val[2], red, a);
+        p.val[3] = vdup_n_u8(255);
+        vst4_u8(bytes, p);
+    }
+};
+#endif
+
 // An outline for each column, from its height at the two sides: the row where the edge begins, the first row that is whole, and
 // how much of a row it covers, at first and more with each row. All in whole numbers, so that the loops over the pixels stay
 // in the integer unit.
 struct Outline
 {
-    alignas(16) int16_t begin[Skyline::kMost + 8], whole[Skyline::kMost + 8];
-    alignas(16) uint16_t cover[Skyline::kMost + 8], each[Skyline::kMost + 8]; // 32768 is a whole row
-    int highest; // of the whole rows
-    Outline() {} // only what is used is set
+    static constexpr int kStrips = Skyline::kMost / kStrip + 1;
+    struct Strip
+    {
+        int16_t begin[kStrip], whole[kStrip];
+        uint16_t cover[kStrip], each[kStrip]; // 32768 is a whole row
+    };
+    alignas(16) Strip strips[kStrips];
+    int16_t first[kStrips], solid[kStrips]; // in each strip the first row with an edge, and the first that is whole in every column
+    Outline() {}                            // only what is used is set
     void trace(const float* top, int n, int height)
     {
-        highest = height;
         int x = 0;
 #if defined(__ARM_NEON)
         const float32x4_t one = vdupq_n_f32(1.0f), zero = vdupq_n_f32(0.0f), ground = vdupq_n_f32(static_cast<float>(height));
-        int16x4_t least = vdup_n_s16(static_cast<int16_t>(height));
         for (; x + 4 <= n; x += 4)
         {
+            Strip& s = strips[x / kStrip];
+            const int at = x % kStrip;
             const float32x4_t left = vld1q_f32(top + x), right = vld1q_f32(top + x + 1);
             const float32x4_t high = vminq_f32(vmaxq_f32(vminq_f32(left, right), zero), ground), low = vminq_f32(vmaxq_f32(vmaxq_f32(left, right), zero), ground);
             const float32x4_t run = vaddq_f32(vsubq_f32(low, high), one);
             float32x4_t part = vrecpeq_f32(run);
             part = vmulq_f32(part, vrecpsq_f32(run, part));
             part = vmulq_f32(vmulq_f32(part, vrecpsq_f32(run, part)), vdupq_n_f32(32768.0f));
-            const int32x4_t first = vcvtq_s32_f32(high);
-            const int16x4_t to = vmin_s16(vmovn_s32(vaddq_s32(vcvtq_s32_f32(low), vdupq_n_s32(1))), vdup_n_s16(static_cast<int16_t>(height)));
-            vst1_s16(begin + x, vmovn_s32(first));
-            vst1_s16(whole + x, to);
-            vst1_u16(cover + x, vqmovun_s32(vcvtq_s32_f32(vmulq_f32(vsubq_f32(vaddq_f32(vcvtq_f32_s32(first), one), high), part))));
-            vst1_u16(each + x, vqmovun_s32(vcvtq_s32_f32(part)));
-            least = vmin_s16(least, to);
+            const int32x4_t begin = vcvtq_s32_f32(high);
+            vst1_s16(s.begin + at, vmovn_s32(begin));
+            vst1_s16(s.whole + at, vmin_s16(vmovn_s32(vaddq_s32(vcvtq_s32_f32(low), vdupq_n_s32(1))), vdup_n_s16(static_cast<int16_t>(height))));
+            vst1_u16(s.cover + at, vqmovun_s32(vcvtq_s32_f32(vmulq_f32(vsubq_f32(vaddq_f32(vcvtq_f32_s32(begin), one), high), part))));
+            vst1_u16(s.each + at, vqmovun_s32(vcvtq_s32_f32(part)));
         }
-        least = vpmin_s16(least, least);
-        highest = std::min<int>(highest, vget_lane_s16(vpmin_s16(least, least), 0));
 #endif
         for (; x < n; ++x)
         {
+            Strip& s = strips[x / kStrip];
+            const int at = x % kStrip;
             const float ground1 = static_cast<float>(height);
             const float high1 = std::clamp(std::min(top[x], top[x + 1]), 0.0f, ground1), low1 = std::clamp(std::max(top[x], top[x + 1]), 0.0f, ground1);
             const float part1 = 32768.0f / (low1 - high1 + 1.0f);
-            const int first1 = static_cast<int>(high1);
-            begin[x] = static_cast<int16_t>(first1);
-            whole[x] = static_cast<int16_t>(std::min(static_cast<int>(low1) + 1, height));
-            cover[x] = static_cast<uint16_t>((static_cast<float>(first1 + 1) - high1) * part1);
-            each[x] = static_cast<uint16_t>(part1);
-            highest = std::min<int>(highest, whole[x]);
+            const int begin = static_cast<int>(high1);
+            s.begin[at] = static_cast<int16_t>(begin);
+            s.whole[at] = static_cast<int16_t>(std::min(static_cast<int>(low1) + 1, height));
+            s.cover[at] = static_cast<uint16_t>((static_cast<float>(begin + 1) - high1) * part1);
+            s.each[at] = static_cast<uint16_t>(part1);
+        }
+        int k = 0;
+#if defined(__ARM_NEON)
+        for (; k < n / kStrip; ++k)
+        {
+            const int16x8_t b = vld1q_s16(strips[k].begin), w = vld1q_s16(strips[k].whole);
+            int16x4_t low = vpmin_s16(vget_low_s16(b), vget_high_s16(b)), high = vpmax_s16(vget_low_s16(w), vget_high_s16(w));
+            low = vpmin_s16(low, low);
+            high = vpmax_s16(high, high);
+            vst1_lane_s16(first + k, vpmin_s16(low, low), 0);
+            vst1_lane_s16(solid + k, vpmax_s16(high, high), 0);
+        }
+#endif
+        for (; k * kStrip < n; ++k)
+        {
+            const int columns = std::min(kStrip, n - k * kStrip);
+            first[k] = *std::min_element(strips[k].begin, strips[k].begin + columns);
+            solid[k] = *std::max_element(strips[k].whole, strips[k].whole + columns);
         }
     }
 };
@@ -324,111 +371,79 @@ void Canvas::banks(const Rect& r, std::initializer_list<Bank> banks)
     const int count = static_cast<int>(banks.size());
     if (a.x != r.x || a.y != r.y || a.w != r.w || a.h != r.h || count < 1 || count > kMostBanks) // only whole pictures
         return;
-    const Bank* const bank = banks.begin();
     int n = r.w;
-    for (int k = 0; k < count; ++k)
-        n = std::min({n, bank[k].line->columns, bank[k].rim ? bank[k].rim->columns : n});
+    for (const Bank& bank : banks)
+        n = std::min({n, bank.line->columns, bank.rim ? bank.rim->columns : n});
 
-    Outline body[kMostBanks], rim[kMostBanks];
-    int highest = r.h;
-    for (int k = 0; k < count; ++k)
+    // From the back to the front, each rim behind its bank
+    Outline outlines[2 * kMostBanks];
+    uint32_t inks[2 * kMostBanks];
+    int layers = 0;
+    for (const Bank& bank : banks)
     {
-        body[k].trace(bank[k].line->top, n, r.h);
-        highest = std::min(highest, body[k].highest);
-        if (bank[k].rim)
-            rim[k].trace(bank[k].rim->top, n, r.h);
+        if (bank.rim)
+        {
+            outlines[layers].trace(bank.rim->top, n, r.h);
+            inks[layers++] = bank.light;
+        }
+        outlines[layers].trace(bank.line->top, n, r.h);
+        inks[layers++] = bank.ink;
     }
 
-    // The middle of the front bank is whole from its lowest valley down.
-    const int from = (n / 8 + 7) & ~7, to = (n - n / 8) & ~7;
-    int valley = 0;
-    for (int x = from; x < to; ++x)
-        valley = std::max<int>(valley, body[count - 1].whole[x]);
-    if (to > from)
-        fill({r.x + from, r.y + valley, to - from, r.h - valley}, bank[count - 1].ink);
-
-    auto rows = [&](auto layers) {
-        constexpr int kLayers = decltype(layers)::value;
-        for (int y = highest; y < r.h; ++y)
+    // A strip at a time, and of each layer only the rows that no layer in front of it fills
+    for (int k = 0; k * kStrip < n; ++k)
+    {
+        uint32_t* const origin = px_ + r.y * stride_ + r.x + k * kStrip;
+        const int columns = std::min(kStrip, n - k * kStrip);
+        int end[2 * kMostBanks], open = r.h;
+        for (int i = layers - 1; i >= 0; --i)
         {
-            uint32_t* out = px_ + (r.y + y) * stride_ + r.x;
-            const bool split = to > from && y >= valley;
-            for (int part = 0; part < (split ? 2 : 1); ++part)
-            {
-                int x = part ? to : 0;
-                const int end = split && ! part ? from : n;
+            end[i] = open;
+            open = std::min<int>(open, outlines[i].solid[k]);
+        }
+        for (int i = 0; i < layers; ++i)
+        {
+            const Outline::Strip& s = outlines[i].strips[k];
+            const uint32_t ink = inks[i];
+            int y = outlines[i].first[k];
+            if (y >= end[i])
+                continue;
+            uint32_t* out = origin + y * stride_;
 #if defined(__ARM_NEON)
-                const int16x8_t here = vdupq_n_s16(static_cast<int16_t>(y));
-                for (; x + 8 <= end; x += 8)
+            if (columns == kStrip)
+            {
+                const int edge = std::min<int>(outlines[i].solid[k], end[i]);
+                if (y < edge)
                 {
-                    uint32x4_t p = vld1q_u32(out + x), q = vld1q_u32(out + x + 4);
-                    for (int k = 0; k < kLayers; ++k)
+                    const Brush brush(ink);
+                    const int16x8_t begin = vld1q_s16(s.begin), whole = vld1q_s16(s.whole), one = vdupq_n_s16(1);
+                    const uint16x8_t cover = vld1q_u16(s.cover), each = vld1q_u16(s.each), all = vdupq_n_u16(256);
+                    int16x8_t here = vdupq_n_s16(static_cast<int16_t>(y));
+                    for (; y < edge; ++y, out += stride_)
                     {
-                        const int16x8_t in = vreinterpretq_s16_u16(vcleq_s16(vld1q_s16(body[k].whole + x), here));
-                        const uint32x4_t ink = vdupq_n_u32(bank[k].ink);
-                        p = vbslq_u32(vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(in))), ink, p);
-                        q = vbslq_u32(vreinterpretq_u32_s32(vmovl_s16(vget_high_s16(in))), ink, q);
+                        const int16x8_t in = vsubq_s16(here, begin); // rows into the edge: nothing above it, and all of it once it is whole
+                        const uint16x8_t part = vshrq_n_u16(vmlaq_u16(cover, each, vreinterpretq_u16_s16(in)), 7);
+                        brush.paint(out, vbslq_u16(vcleq_s16(whole, here), all, vbicq_u16(part, vreinterpretq_u16_s16(vshrq_n_s16(in, 15)))));
+                        here = vaddq_s16(here, one);
                     }
-                    vst1q_u32(out + x, p);
-                    vst1q_u32(out + x + 4, q);
                 }
+                const uint32x4_t solid = vdupq_n_u32(ink);
+                for (; y < end[i]; ++y, out += stride_)
+                {
+                    vst1q_u32(out, solid);
+                    vst1q_u32(out + 4, solid);
+                }
+                continue;
+            }
 #endif
-                for (; x < end; ++x)
-                    for (int k = 0; k < kLayers; ++k)
-                        if (body[k].whole[x] <= y)
-                            out[x] = bank[k].ink;
-            }
-        }
-    };
-    if (count == 1)
-        rows(std::integral_constant<int, 1>{});
-    else if (count == 2)
-        rows(std::integral_constant<int, 2>{});
-    else
-        rows(std::integral_constant<int, 3>{});
-
-    // The rims and the edges, from the back to the front; what a bank in front hides is left out.
-    alignas(16) int16_t open[kMostBanks][Skyline::kMost + 8];
-    for (int k = count - 1; k >= 0; --k)
-    {
-        const int16_t* const behind = body[k].whole;
-        if (k == count - 1)
-        {
-            std::copy_n(behind, n, open[k]);
-            continue;
-        }
-        const int16_t *const next = open[k + 1], *const rimmed = bank[k + 1].rim ? rim[k + 1].whole : next;
-        for (int x = 0; x < n; ++x)
-            open[k][x] = std::min({behind[x], next[x], rimmed[x]});
-    }
-    uint32_t* const origin = px_ + r.y * stride_ + r.x;
-    for (int k = 0; k < count; ++k)
-    {
-        const Outline& b = body[k];
-        const Outline& e = rim[k];
-        const uint32_t ink = bank[k].ink, light = bank[k].light;
-        const bool rimmed = bank[k].rim != nullptr;
-        for (int x = 0; x < n; ++x)
-        {
-            const int end = open[k][x];
-            int y = b.begin[x];
-            if (rimmed && e.begin[x] < end)
+            for (int x = 0; x < columns; ++x)
             {
-                const int solid = std::min<int>(e.whole[x], end), step = e.each[x];
-                int at = e.begin[x], part = e.cover[x];
+                int part = s.cover[x], at = s.begin[x];
                 uint32_t* p = origin + at * stride_ + x;
-                for (; at < solid; ++at, p += stride_, part += step)
-                    *p = over(*p, light, static_cast<unsigned>(std::min(part >> 7, 256)));
-                for (; at < end; ++at, p += stride_)
-                    *p = light;
-            }
-            if (y < end)
-            {
-                const int step = b.each[x];
-                int part = b.cover[x];
-                uint32_t* p = origin + y * stride_ + x;
-                for (; y < end; ++y, p += stride_, part += step)
+                for (; at < std::min<int>(s.whole[x], end[i]); ++at, p += stride_, part += s.each[x])
                     *p = over(*p, ink, static_cast<unsigned>(std::min(part >> 7, 256)));
+                for (; at < end[i]; ++at, p += stride_)
+                    *p = ink;
             }
         }
     }
@@ -436,36 +451,99 @@ void Canvas::banks(const Rect& r, std::initializer_list<Bank> banks)
 
 void Canvas::ribbon(float x0, float step, const float* y, const float* half, int n, uint32_t ink)
 {
-    if (step <= 0.0f)
+    if (step <= 0.0f || clip_.empty())
         return;
-    const float back = 1.0f / step, bottom = static_cast<float>(clip_.y + clip_.h);
+    if (clip_.w > Skyline::kMost || clip_.h > 255) // what the numbers below can hold
+    {
+        const Rect all = clip_;
+        const bool tall = clip_.h > 255;
+        const int cut = (tall ? all.h : all.w) / 2;
+        clip_ = tall ? Rect{all.x, all.y, all.w, cut} : Rect{all.x, all.y, cut, all.h};
+        ribbon(x0, step, y, half, n, ink);
+        clip_ = tall ? Rect{all.x, all.y + cut, all.w, all.h - cut} : Rect{all.x + cut, all.y, all.w - cut, all.h};
+        ribbon(x0, step, y, half, n, ink);
+        clip_ = all;
+        return;
+    }
+    const float back = 1.0f / step, ceiling = static_cast<float>(clip_.y), bottom = static_cast<float>(clip_.y + clip_.h);
+    const int right = clip_.x + clip_.w;
+    auto column = [&](int i) { return ceilOf(x0 + static_cast<float>(i) * step - 0.5f); }; // the first one of piece i
+    auto seen = [&](int i) { return i + 1 < n && (half[i] >= 0.06f || half[i + 1] >= 0.06f); };
+    // What a column shows, in 256ths of a row below the clip's first one: the first and the last row are partly covered, the
+    // others whole.
+    alignas(16) uint16_t tops[Skyline::kMost + kStrip], lows[Skyline::kMost + kStrip];
     for (int i = 0; i + 1 < n; ++i)
     {
-        if (half[i] < 0.06f && half[i + 1] < 0.06f)
+        if (! seen(i))
             continue;
-        const float from = x0 + static_cast<float>(i) * step;
-        const int last = std::min(clip_.x + clip_.w, ceilOf(from + step - 0.5f));
-        const float dy = (y[i + 1] - y[i]) * back, dh = (half[i + 1] - half[i]) * back;
-        for (int x = std::max(clip_.x, ceilOf(from - 0.5f)); x < last; ++x)
+        const int first = std::max(clip_.x, column(i));
+        if (first >= right)
+            return;
+        int x = first;
+        for (; seen(i) && x < right; ++i)
         {
-            const float at = static_cast<float>(x) + 0.5f - from, mid = y[i] + at * dy, h = half[i] + at * dh;
-            const float top = std::max(mid - h, static_cast<float>(clip_.y)), low = std::min(mid + h, bottom);
-            // In 256ths of a row: the first and the last are partly covered, the others whole.
-            const int t = static_cast<int>(top * 256.0f), l = static_cast<int>(low * 256.0f);
-            if (l <= t)
-                continue;
-            int row = t >> 8;
-            const int final = l >> 8;
-            if (row == final)
+            const float from = x0 + static_cast<float>(i) * step, dy = (y[i + 1] - y[i]) * back, dh = (half[i + 1] - half[i]) * back;
+            const int last = std::min(right, column(i + 1));
+#if defined(__ARM_NEON)
+            static constexpr float kMiddle[4] = {0.5f, 1.5f, 2.5f, 3.5f};
+            const float32x4_t y0 = vdupq_n_f32(y[i]), h0 = vdupq_n_f32(half[i]);
+            const int32x4_t zero = vdupq_n_s32(clip_.y * 256);
+            float32x4_t place = vaddq_f32(vdupq_n_f32(static_cast<float>(x)), vld1q_f32(kMiddle));
+            for (int at = x; at < last; at += 4) // up to three too many: the next piece, or the end, writes over them
             {
-                blend(x, row, ink, static_cast<unsigned>(l - t));
-                continue;
+                const float32x4_t in = vsubq_f32(place, vdupq_n_f32(from));
+                const float32x4_t mid = vaddq_f32(y0, vmulq_n_f32(in, dy)), h = vaddq_f32(h0, vmulq_n_f32(in, dh));
+                const float32x4_t top = vmaxq_f32(vsubq_f32(mid, h), vdupq_n_f32(ceiling)), low = vminq_f32(vaddq_f32(mid, h), vdupq_n_f32(bottom));
+                vst1_u16(tops + (at - clip_.x), vqmovun_s32(vsubq_s32(vcvtq_n_s32_f32(top, 8), zero)));
+                vst1_u16(lows + (at - clip_.x), vqmovun_s32(vsubq_s32(vcvtq_n_s32_f32(low, 8), zero)));
+                place = vaddq_f32(place, vdupq_n_f32(4.0f));
             }
-            blend(x, row, ink, static_cast<unsigned>(256 - (t & 255)));
-            for (++row; row < final; ++row)
-                px_[row * stride_ + x] = ink;
-            if (l & 255)
-                blend(x, row, ink, static_cast<unsigned>(l & 255));
+            x = std::max(x, last);
+#else
+            for (; x < last; ++x)
+            {
+                const float in = static_cast<float>(x) + 0.5f - from, mid = y[i] + in * dy, h = half[i] + in * dh;
+                const int top = static_cast<int>(std::max(mid - h, ceiling) * 256.0f), low = static_cast<int>(std::min(mid + h, bottom) * 256.0f);
+                tops[x - clip_.x] = static_cast<uint16_t>(std::clamp(top - clip_.y * 256, 0, 65535));
+                lows[x - clip_.x] = static_cast<uint16_t>(std::clamp(low - clip_.y * 256, 0, 65535));
+            }
+#endif
+        }
+        const int end = x;
+        x = first;
+        uint32_t* const origin = px_ + clip_.y * stride_;
+#if defined(__ARM_NEON)
+        const Brush brush(ink);
+        for (int k = end - clip_.x; k < end - clip_.x + kStrip; ++k)
+            tops[k] = lows[k] = 0;
+        for (; x < end && x + kStrip <= right; x += kStrip)
+        {
+            const uint16x8_t top = vld1q_u16(tops + (x - clip_.x)), low = vld1q_u16(lows + (x - clip_.x));
+            // The rows between the highest and the lowest of them; a column without any does not count.
+            const uint16x8_t some = vcltq_u16(top, low), highs = vornq_u16(top, some), deeps = vandq_u16(low, some);
+            uint16x4_t least = vpmin_u16(vget_low_u16(highs), vget_high_u16(highs)), most = vpmax_u16(vget_low_u16(deeps), vget_high_u16(deeps));
+            least = vpmin_u16(least, least);
+            most = vpmax_u16(most, most);
+            uint16_t from, to;
+            vst1_lane_u16(&from, vpmin_u16(least, least), 0);
+            vst1_lane_u16(&to, vpmax_u16(most, most), 0);
+            int row = from >> 8;
+            uint32_t* out = origin + row * stride_ + x;
+            uint16x8_t upper = vdupq_n_u16(static_cast<uint16_t>(row << 8));
+            for (; row << 8 < to; ++row, out += stride_)
+            {
+                const uint16x8_t lower = vaddq_u16(upper, vdupq_n_u16(256));
+                brush.paint(out, vqsubq_u16(vminq_u16(low, lower), vmaxq_u16(top, upper)));
+                upper = lower;
+            }
+        }
+#endif
+        for (; x < end; ++x)
+        {
+            const int top = tops[x - clip_.x], low = lows[x - clip_.x];
+            for (int row = top >> 8; row << 8 < low; ++row)
+                if (const int a = std::min(low, (row + 1) << 8) - std::max(top, row << 8); a > 0)
+                    origin[row * stride_ + x] = over(origin[row * stride_ + x], ink, static_cast<unsigned>(a));
         }
     }
 }
@@ -570,15 +648,18 @@ template <bool up> void Canvas::letters(int x, int y, const char* s, int height,
         const Rect box = up ? Rect{x, y - g.width, g.rows, g.width} : Rect{x, y, g.width, g.rows};
         const Rect r = box.intersect(clip_);
         for (int j = r.y; j < r.y + r.h; ++j)
-            for (int i = r.x; i < r.x + r.w; ++i)
+        {
+            int k = up ? (r.x - x) * g.width + y - 1 - j : (j - y) * g.width + r.x - x;
+            uint32_t* out = px_ + j * stride_ + r.x;
+            for (uint32_t* const end = out + r.w; out < end; ++out, k += up ? g.width : 1)
             {
-                const int k = up ? (i - x) * g.width + y - 1 - j : (j - y) * g.width + i - x;
-                const unsigned a = (coverage[g.offset + k / 2] >> (4 * (k & 1))) & 15;
+                const unsigned a = (coverage[g.offset + (k >> 1)] >> (4 * (k & 1))) & 15;
                 if (a == 15)
-                    px_[j * stride_ + i] = ink;
+                    *out = ink;
                 else if (a)
-                    blend(i, j, ink, a * 17);
+                    *out = over(*out, ink, a * 17);
             }
+        }
         const int step = g.width + (s[1] ? between(h, g, glyph(s[1], h)) : 0);
         (up ? y : x) += up ? -step : step;
     }

@@ -1475,6 +1475,121 @@ void testStorm(uint32_t seed)
     check(most < 4.0f, f("storm %.0f stays in bounds: %.2f", seed, most));
 }
 
+// The sky's shapes are painted eight columns at a time, only where they show. This paints them the plain way, pixel by pixel.
+struct Plain
+{
+    static constexpr int kWidth = 700, kHeight = 300;
+    std::vector<uint32_t> pixels = std::vector<uint32_t>(kWidth * kHeight);
+    void ink(int x, int y, uint32_t argb, int a)
+    {
+        uint32_t& p = pixels[static_cast<size_t>(y * kWidth + x)];
+        uint32_t made = 0xff000000u;
+        for (int s = 0; s < 24; s += 8)
+            made |= ((((argb >> s) & 255u) * static_cast<unsigned>(a) + ((p >> s) & 255u) * static_cast<unsigned>(256 - a)) >> 8) << s;
+        p = made;
+    }
+    void outline(const Rect& r, const Skyline& line, uint32_t argb)
+    {
+        const float ground = static_cast<float>(r.h);
+        for (int x = 0; x < std::min(r.w, line.columns); ++x)
+        {
+            const float high = std::clamp(std::min(line.top[x], line.top[x + 1]), 0.0f, ground), low = std::clamp(std::max(line.top[x], line.top[x + 1]), 0.0f, ground);
+            for (int y = 0; y < r.h; ++y)
+            {
+                const float in = (static_cast<float>(y + 1) - high) / (low - high + 1.0f);
+                if (in > 0.0f)
+                    ink(r.x + x, r.y + y, argb, static_cast<float>(y) >= low ? 256 : static_cast<int>(std::min(in, 1.0f) * 256.0f));
+            }
+        }
+    }
+    void ribbon(const Rect& clip, float x0, float step, const float* y, const float* half, int n, uint32_t argb)
+    {
+        for (int x = clip.x; x < clip.x + clip.w; ++x)
+            for (int i = n - 2; i >= 0; --i) // each column belongs to the last piece that begins before its middle
+            {
+                const float from = x0 + static_cast<float>(i) * step, in = static_cast<float>(x) + 0.5f - from;
+                if (static_cast<float>(x) < std::ceil(from - 0.5f) || static_cast<float>(x) >= std::ceil(x0 + static_cast<float>(i + 1) * step - 0.5f))
+                    continue;
+                if (half[i] >= 0.06f || half[i + 1] >= 0.06f)
+                {
+                    const float mid = y[i] + in * ((y[i + 1] - y[i]) * (1.0f / step)), h = half[i] + in * ((half[i + 1] - half[i]) * (1.0f / step));
+                    const int top = static_cast<int>(std::max(mid - h, static_cast<float>(clip.y)) * 256.0f), low = static_cast<int>(std::min(mid + h, static_cast<float>(clip.y + clip.h)) * 256.0f);
+                    for (int row = clip.y; row < clip.y + clip.h; ++row)
+                        if (const int a = std::min(low, row * 256 + 256) - std::max(top, row * 256); a > 0)
+                            ink(x, row, argb, a);
+                }
+                break;
+            }
+    }
+};
+
+void testShapes()
+{
+    Random random;
+    auto to = [&](int n) { return std::min(static_cast<int>(random.unit() * static_cast<float>(n)), n - 1); };
+    auto in = [&](float a, float b) { return a + (b - a) * random.unit(); };
+    auto ink = [&] { return 0xff000000u | static_cast<uint32_t>(to(1 << 24)); };
+    int banksOff = 0, ribbonsOff = 0, drawn = 0;
+    for (int k = 0; k < 160; ++k)
+    {
+        Plain plain;
+        for (uint32_t& p : plain.pixels)
+            p = 0xff305070u;
+        std::vector<uint32_t> pixels = plain.pixels;
+        const std::vector<uint32_t> before = pixels;
+        Canvas c(pixels.data(), Plain::kWidth, Plain::kHeight, Plain::kWidth);
+        Rect r;
+        r.x = to(60);
+        r.y = to(40);
+        r.w = 1 + to(Plain::kWidth - r.x);
+        r.h = k % 5 ? 1 + to(110) : Plain::kHeight - r.y; // the tall ones are painted in two halves
+        c.setClip(r);
+        int most = 0;
+        if (k % 2)
+        {
+            std::vector<Skyline> lines(6, Skyline(r.w, static_cast<float>(r.h)));
+            for (Skyline& line : lines)
+                for (int i = to(30); i > 0; --i)
+                {
+                    const float x = in(-20.0f, static_cast<float>(r.w) + 20.0f), y = in(-0.2f, 1.1f) * static_cast<float>(r.h);
+                    line.dome(x, y, in(1.0f, 30.0f));
+                }
+            const Canvas::Bank banks[3] = {{&lines[0], ink(), &lines[3], ink()}, {&lines[1], ink()}, {&lines[2], ink(), &lines[5], ink()}};
+            c.banks(r, {banks[0], banks[1], banks[2]});
+            for (const Canvas::Bank& bank : banks)
+            {
+                if (bank.rim)
+                    plain.outline(r, *bank.rim, bank.light);
+                plain.outline(r, *bank.line, bank.ink);
+            }
+        }
+        else
+        {
+            float y[60], half[60];
+            const int n = 2 + to(58);
+            const float middle = static_cast<float>(r.y) + in(-0.1f, 1.1f) * static_cast<float>(r.h), swing = in(0.0f, k % 3 ? 8.0f : 150.0f), weight = in(0.0f, k % 7 ? 5.0f : 60.0f);
+            for (int i = 0; i < n; ++i)
+            {
+                y[i] = middle + swing * in(-1.0f, 1.0f);
+                half[i] = to(4) ? weight * random.unit() : 0.0f;
+            }
+            const float x = in(-60.0f, static_cast<float>(Plain::kWidth) + 60.0f), step = in(0.3f, 16.0f); // some lie beside the clip
+            const uint32_t argb = ink();
+            c.ribbon(x, step, y, half, n, argb);
+            plain.ribbon(r, x, step, y, half, n, argb);
+        }
+        for (size_t i = 0; i < pixels.size(); ++i)
+            for (int s = 0; s < 32; s += 8)
+                most = std::max(most, std::abs(static_cast<int>((pixels[i] >> s) & 255u) - static_cast<int>((plain.pixels[i] >> s) & 255u)));
+        (k % 2 ? banksOff : ribbonsOff) = std::max(k % 2 ? banksOff : ribbonsOff, most);
+        drawn += pixels != before;
+    }
+    check(drawn > 90, "the shapes show"); // the others lie outside
+    check(ribbonsOff == 0, "a ribbon in strips is the one painted pixel by pixel");
+    check(banksOff <= 4, "banks in strips are those painted pixel by pixel"); // which has no estimates in it
+    std::printf("    shapes: %d drawn, banks off by at most %d of 255, ribbons by %d\n", drawn, banksOff, ribbonsOff);
+}
+
 // The sky goes evenly by the host's clock, although the engine tells its place in steps of 512 frames.
 void testSky()
 {
@@ -1558,6 +1673,12 @@ void testSky()
     const uint32_t first = still.picture();
     still.advance(view, aim, 0);
     check(still.sunX() == 0.9f && ! still.moving() && still.picture() == first, "a host without a clock gets a still sky");
+
+    // A picture may be too small to have any sky. (The build with checks for undefined behaviour looks at the numbers inside.)
+    Weather none;
+    none.open({0, 0, {0, 0, -5, -3}});
+    for (uint32_t now = 1; now < 400; now += 33)
+        none.advance(view, aim, now);
 }
 } // namespace
 
@@ -1693,7 +1814,7 @@ int main(int argc, char** argv)
         testTape, testRings, testRingsLate, testPacking, testSpectralRoundTrip, testReverb, testDry,
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
-        testRest, testNotesOnlyPlay, testEvenGrains, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testSky,
+        testRest, testNotesOnlyPlay, testEvenGrains, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())

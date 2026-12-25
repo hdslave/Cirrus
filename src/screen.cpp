@@ -669,9 +669,11 @@ void CirrusScreen::drawSky(Canvas& c, const Look& v)
             const float h = weather_.band(k) * F(r.h - 26);
             if (h < 1.0f)
                 continue;
-            const int x = r.x + 26 + 8 * i;
+            const int x = r.x + 26 + 8 * i, top = ground - static_cast<int>(h);
+            c.setClip({r.x, r.y, r.w, top - r.y}); // the round end; the bar covers its lower half
             c.pill(F(x), F(x + 5), F(ground) - h, 2.5f, sky.clouds.fold);
-            c.fill({x, ground - static_cast<int>(h), 5, static_cast<int>(h)}, sky.clouds.fold);
+            c.setClip(r);
+            c.fill({x, top, 5, ground - top}, sky.clouds.fold);
         }
     }
     else if (waves)

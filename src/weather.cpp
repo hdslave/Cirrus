@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "weather.h"
 
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,11 +21,7 @@ namespace
 constexpr float kTurn = 6.2831853f;
 
 float some(int n, unsigned salt) { return static_cast<float>(scatter(static_cast<unsigned>(n) * 13u + salt)); }
-float smooth(float t)
-{
-    t = std::clamp(t, 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
+float smooth(float t) { return t >= 1.0f ? 1.0f : t <= 0.0f ? 0.0f : t * t * (3.0f - 2.0f * t); }
 int wrap(int i, int n)
 {
     i %= n;
@@ -49,11 +44,13 @@ struct Light
 void Weather::open(const Field& field)
 {
     field_ = field;
-    unit_ = static_cast<float>(field.h) / 108.0f;
-    bin_ = static_cast<float>(field.w) / static_cast<float>(kBins - 2);
+    unit_ = static_cast<float>(std::max(field.h, 1)) / 108.0f; // a tiny picture has no sky at all
+    bin_ = static_cast<float>(std::max(field.w, 1)) / static_cast<float>(kBins - 2);
     fresh_ = true;
     for (auto& lane : gust_)
         std::fill(std::begin(lane), std::end(lane), 0.0f);
+    for (int i = 0; i < kBins; ++i)
+        clear_[i] = clear(static_cast<float>(i) * bin_);
 }
 
 void Weather::advance(const Engine::View& view, const Aim& aim, uint32_t now)
@@ -141,24 +138,29 @@ void Weather::advance(const Engine::View& view, const Aim& aim, uint32_t now)
 bool Weather::blow(const Engine::View& view, float dt, bool snap)
 {
     const bool silent = aim_.waves || aim_.mode == kSpectral, flock = aim_.mode == kSwarm, drawn = aim_.mode == kStretch;
-    const float clouds = aim_.frozen ? 0.0f : static_cast<float>(field_.sun.w) / aim_.tape / unit_;
+    const float clouds = aim_.frozen ? 0.0f : static_cast<float>(std::max(field_.sun.w, 0)) / aim_.tape / unit_; // a tiny picture has no room for it
     const float fade = snap ? 0.0f : std::exp(-dt / (drawn ? 1.0f : flock ? 0.42f : 0.80f));
     const float rise = snap ? 1.0f : 1.0f - std::exp(-dt / (drawn ? 0.16f : 0.07f));
     float before[kLanes][kBins];
     if (snap)
         std::memcpy(before, gust_, sizeof gust_);
-    float strongest = 0.0f;
+    bool any = false;
     for (int lane = 0; lane < kLanes; ++lane)
     {
         const float speed = (0.5f * clouds + 62.0f + 14.0f * static_cast<float>(lane)) * unit_, shift = speed * dt / bin_;
         float* g = gust_[lane];
         const int whole = static_cast<int>(shift);
         const float rest = shift - static_cast<float>(whole);
-        for (int b = kBins - 1; b >= 0; --b)
+        int b = kBins - 1;
+        float here = b >= whole ? g[b - whole] : 0.0f;
+        for (; b >= 0; --b)
         {
-            const float here = b - whole >= 0 ? g[b - whole] : 0.0f, left = b - whole > 0 ? g[b - whole - 1] : 0.0f;
+            const float left = b > whole ? g[b - whole - 1] : 0.0f;
             const float v = (here + (left - here) * rest) * fade;
-            g[b] = v < 0.004f ? 0.0f : v;
+            const bool blows = v >= 0.004f;
+            g[b] = blows ? v : 0.0f;
+            any = any || blows;
+            here = left;
         }
     }
     if (! silent)
@@ -183,7 +185,10 @@ bool Weather::blow(const Engine::View& view, float dt, bool snap)
                     const float want = most * smooth(1.0f - std::fabs(static_cast<float>(b) * bin_ - middle) / reach);
                     float& g = gust_[lane][b];
                     if (want > g)
+                    {
                         g += (want - g) * rise;
+                        any = any || g > 0.0f;
+                    }
                 }
             };
             if (flock)
@@ -197,14 +202,11 @@ bool Weather::blow(const Engine::View& view, float dt, bool snap)
                 feed(lane + 1, x + 0.35f * half, 0.5f * half, 0.85f * strength);
             }
         }
-    for (const auto& lane : gust_)
-        for (float g : lane)
-            strongest = std::max(strongest, g);
     if (snap)
         return std::memcmp(before, gust_, sizeof gust_) != 0;
-    if (strongest > 0.0f)
+    if (any)
         breeze_ += static_cast<double>(dt);
-    return strongest > 0.0f;
+    return any;
 }
 
 // Nothing passes behind the name at the left edge.
@@ -284,6 +286,8 @@ void Weather::drawNear(Canvas& c, const Rect& r, const Inks& inks) const
     // The recording itself: each puff belongs to its place on the tape, and comes with it.
     const int newest = static_cast<int>(std::floor(drift_ * kPuffs));
     bool any = false;
+    int heap = 0;
+    float low = 0.0f, more = 0.0f; // how high the heap begins, and what it gains to the next one
     for (int k = 0; k <= kPuffs; ++k)
     {
         const int id = newest - k, own = wrap(id, kPuffs) * 2;
@@ -296,8 +300,14 @@ void Weather::drawNear(Canvas& c, const Rect& r, const Inks& inks) const
         auto near = [&](int d) { return loud_[(own + d) & (kColumns - 1)]; };
         const float loud = 0.28f * near(0) + 0.21f * (near(-1) + near(1)) + 0.11f * (near(-2) + near(2)) + 0.04f * (near(-3) + near(3));
         // Some stand higher than others, in heaps of nine or so.
-        const int heap = (id - wrap(id, 9)) / 9;
-        const float swell = some(heap, 11) + (some(heap + 1, 11) - some(heap, 11)) * smooth(static_cast<float>(wrap(id, 9)) / 9.0f);
+        const int step = wrap(id, 9);
+        if (const int own9 = (id - step) / 9; own9 != heap || ! any)
+        {
+            heap = own9;
+            low = some(heap, 11);
+            more = some(heap + 1, 11) - low;
+        }
+        const float swell = low + more * smooth(static_cast<float>(step) / 9.0f);
         const float h = loud * high * there * (0.62f + 0.50f * swell);
         if (h < 1.0f)
             continue;
@@ -338,33 +348,46 @@ void Weather::drawWind(Canvas& c, const Rect& r, uint32_t ink, bool near) const
     const float centre = static_cast<float>(r.y) + 0.42f * middle + 0.25f * static_cast<float>(r.h);
     const float swing = (flock ? 6.0f : drawn ? 3.0f : 5.0f) * unit_, wave = (flock ? 150.0f : drawn ? 420.0f : 270.0f) * unit_;
     const float beat = (flock ? 74.0f : drawn ? 330.0f : 175.0f) * unit_, apart = (flock ? 9.0f : 7.5f) * unit_;
+    const float ad = kTurn * bin_ / wave, bd = ad / 0.43f, dd = kTurn * bin_ / beat;
+    const float asd = std::sin(ad), acd = std::cos(ad), bsd = std::sin(bd), bcd = std::cos(bd), dsd = std::sin(dd), dcd = std::cos(dd);
     float y[kBins], half[kBins];
     for (int lane = near ? kLanes - kNearLanes : 0; lane < (near ? kLanes : kLanes - kNearLanes); ++lane)
     {
         const float* g = gust_[lane];
+        int first = 0, last = kBins; // where it blows, and one bin to either side
+        while (first < kBins && g[first] == 0.0f)
+            ++first;
+        if (first == kBins)
+            continue;
+        while (g[last - 1] == 0.0f)
+            --last;
+        first = std::max(first - 1, 0);
+        last = std::min(last + 1, kBins);
         const float n = static_cast<float>(lane), weight = (1.55f + 0.24f * n) * unit_;
         const double pace = static_cast<double>(unit_) * (48.0 + 9.0 * lane);
         // Two waves that travel with the wind, and a slower swelling: sines by turning a step for each bin.
         auto start = [&](float length, double speed, float offset) { return kTurn * (offset - turns(breeze_ * speed / static_cast<double>(length))); };
         const float a = start(wave, pace, 0.13f * n), b = start(0.43f * wave, pace * 1.5, 0.31f * n), d = start(beat, pace * 1.9, some(lane, 31));
-        const float ad = kTurn * bin_ / wave, bd = ad / 0.43f, dd = kTurn * bin_ / beat;
         float as = std::sin(a), ac = std::cos(a), bs = std::sin(b), bc = std::cos(b), ds = std::sin(d), dc = std::cos(d);
-        const float asd = std::sin(ad), acd = std::cos(ad), bsd = std::sin(bd), bcd = std::cos(bd), dsd = std::sin(dd), dcd = std::cos(dd);
         auto turn = [](float& s, float& co, float sd, float cd) {
             const float t = s * cd + co * sd;
             co = co * cd - s * sd;
             s = t;
         };
         const float base = centre + (n - 0.5f * (kLanes - 1)) * apart;
-        for (int i = 0; i < kBins; ++i)
+        for (int i = 0; i < last; ++i)
         {
-            y[i] = base + swing * (as + 0.25f * bs);
-            half[i] = g[i] * (2.0f - g[i]) * weight * (0.70f + 0.30f * ds) * clear(static_cast<float>(i) * bin_);
+            if (i >= first)
+            {
+                y[i] = base + swing * (as + 0.25f * bs);
+                half[i] = g[i] * (2.0f - g[i]) * weight * (0.70f + 0.30f * ds) * clear_[i];
+            }
             turn(as, ac, asd, acd);
             turn(bs, bc, bsd, bcd);
             turn(ds, dc, dsd, dcd);
         }
-        c.ribbon(static_cast<float>(r.x), bin_, y, half, kBins, ink);
+        std::fill(half, half + first, 0.0f);
+        c.ribbon(static_cast<float>(r.x), bin_, y, half, last, ink);
     }
 }
 

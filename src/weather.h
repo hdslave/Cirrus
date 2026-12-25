@@ -74,6 +74,7 @@ private:
     float sunX_ = 0.0f, sunY_ = 0.0f, night_ = 0.0f;
     float loud_[kColumns] = {}, soft_[kColumns] = {}, bands_[kColumns] = {};
     float gust_[kLanes][kBins] = {};
+    float clear_[kBins] = {}; // clear() at each of them
     double breeze_ = 0.0; // seconds of wind
 };
 
