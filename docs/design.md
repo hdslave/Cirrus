@@ -47,10 +47,11 @@ of their number, keeps that level. Those that read the same place at the same mo
 14 dB more with long, dense grains, which the limiter would then press flat. So GRAIN and SWARM look in every block where
 their grains read. They add up the levels of those that are within 1.5 ms of each other, and the root of the sums' squares
 tells how loud all grains are together. Grains of the built-in waves are in step at the same pitch and phase, so there the
-sum is one of arrows. What is well above a single grain is turned down, within a few milliseconds: a cloud that starts does
-not burst, and one that falls out of step at FREEZE or a turn of PITCH leaves no hole. This holds as well while TIME is
-modulated or a little random, while the recording is still short, and with FREEZE. Dense sound stays within about 6 dB of the
-input, and FEEDBACK can go up to .7 or more before a sound sustains itself, where it was a third of the knob.
+sum is one of arrows. What is well above a single grain is turned down, within a few milliseconds, and a grain by itself is
+left as it is: a cloud that starts does not burst, and one that falls out of step at FREEZE or a turn of PITCH leaves no
+hole. This holds as well while TIME is modulated or a little random, while the recording is still short, and with FREEZE.
+Dense sound stays within about 6 dB of the input. Dense grains sustain themselves from a FEEDBACK of about .6 in GRAIN and .8
+in SWARM. Without this it was .4.
 
 The built-in waves are recorded at the level at which the hardest note stays just below the limiter, so notes keep their
 full range from soft to hard, about 7 dB, in every mode.

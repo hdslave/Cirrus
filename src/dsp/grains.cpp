@@ -527,9 +527,11 @@ void GrainPool::endBlock(bool cloud)
     alignas(16) float sums[kPlaces] = {};
     float alone[kPitches] = {}, up[kPitches] = {}, along[kPitches] = {};
     bool waves = false;
+    float loudest = 0.0f;
     each([&](Grain& g) {
         g.done = 0; // a silent grain gets its place in the block when it starts
         const float level = g.share * g.envelope.last * g.steal;
+        loudest = std::max(loudest, level);
         if (g.wave) // of one pitch: the sum of their arrows, but no less than chance makes of the overtones
         {
             waves = true;
@@ -561,7 +563,8 @@ void GrainPool::endBlock(bool cloud)
     if (waves)
         for (int i = 0; i < kPitches; ++i)
             all += std::max(alone[i], up[i] * up[i] + along[i] * along[i]);
-    const float together = std::sqrt(all) * (cloud ? cloudGain_ / kLoudestCloud : 1.0f / kLoudest);
+    all -= 0.75f * loudest * loudest; // a grain by itself keeps its attack
+    const float together = std::sqrt(std::max(all, 0.0f)) * (cloud ? cloudGain_ / kLoudestCloud : 1.0f / kLoudest);
     // Quick enough to go with short grains: a cloud that starts must not burst, and one that falls out of step leaves no hole.
     together_ += (together - together_) * (together > together_ ? 0.3f : 0.1f); // 2 ms, 7 ms
     const float square = together_ * together_;

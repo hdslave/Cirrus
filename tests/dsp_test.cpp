@@ -1666,6 +1666,28 @@ void testCloudsKeepTheirLevel()
                 check(most < 7.0 && (event < 2 || most < 4.0), what + f(": a burst of %.1f dB", most));
             }
 
+    // A grain by itself is played as it was recorded.
+    for (int mode : {static_cast<int>(kGrain), static_cast<int>(kSwarm)})
+    {
+        const float loud = mode == kGrain ? 0.6f : 0.51f; // the module's own gain is 2 or 1.7
+        const auto tone = [](long i) { return 0.3f * static_cast<float>(std::sin(6.283185307 * 1000 * static_cast<double>(i % 44100) / kRate)); };
+        Controls c;
+        c.mode = mode;
+        c.mix = 1.0f;
+        c.reverb = 0.0f;
+        c.trigger = kHand;
+        c.density = c.shape = 0.5f;
+        c.size = 0.7f;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, tone, at, 44100);
+        e->seed(true);
+        float most = 0.0f;
+        for (float x : playOn(*e, tone, at, 22050).l)
+            most = std::max(most, std::fabs(x));
+        check(most > 0.95f * loud && most < 1.1f * loud, std::string(kModeNames[mode]) + f(": one grain peaks at %.3f instead of %.3f", most, loud));
+    }
+
     // Grains a round number of frames apart are not in step.
     const auto rate = [](float density) {
         Controls c;
