@@ -33,7 +33,7 @@ private:
     void leave(float fade); // the voice that plays now fades out from here
     void playVoice(const Tape& tape, Voice& v, int at, int frames, float* l, float* r);
 
-    Voice now_, tail_;
+    Voice now_, tail_[3];
     double delay_ = 0.0, phase_ = 0.0, duration_ = 0.0, point_ = 0.0;
     int tap_ = 0, sinceTap_ = 0;
     float fade_ = 88.0f, slew_ = 0.0f;

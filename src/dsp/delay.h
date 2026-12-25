@@ -39,7 +39,7 @@ private:
     struct Clock
     {
         float interval[2] = {}, average = 0.0f, fade = 1.0f, fadeStep = 0.0f, sensitivity = 1.0f;
-        float shortestFade = 0.0f, longestFade = 0.0f, jitter = 0.0f;
+        float shortestFade = 0.0f, longestFade = 0.0f, quickFade = 0.0f, jitter = 0.0f;
         int since = 0, longest = 0, rotate = 0;
         bool change = false, turned = false;
         float fadeFrom = 1.0f;

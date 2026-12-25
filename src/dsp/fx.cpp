@@ -211,10 +211,11 @@ void Diffuser::process(float* l, float* r, float amount)
     }
     if (stale_)
         stale_ = freshen(line_, length_, 8);
-    const Ramp::Line a = amount_.to(amount);
-    // The empty lines are filled softly: they would repeat the edge where the sound sets in.
+    // The empty lines are filled softly: they would repeat the edge where the sound sets in. Until then the sound itself
+    // stays, or there would be a hole.
     const bool fills = in_.now < 1.0f;
     const Ramp::Line in = in_.to(std::min(in_.now + kFill, 1.0f));
+    const Ramp::Line a = amount_.to(amount * in_.now);
     float* const side[2] = {l, r};
     for (int c = 0; c < 2; ++c)
     {

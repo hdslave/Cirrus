@@ -42,19 +42,30 @@ between its waves: a 60 Hz tone at twice the limit has 92 dB less distortion tha
 and what builds up in the reverb, bends towards 2 instead of going on without end. Nothing up to 1 is touched.
 
 Grains that overlap add up. Those that play different things add up like noise, and the modules' own rule, one over the root
-of their number, keeps that level. Those that read the same place at the recorded pitch are in step and add up in full: up
-to 14 dB more with long, dense grains, which the limiter would then press flat. So GRAIN and SWARM measure how much of the
-sum is in step and turn just that down. The level stays within about 6 dB over the whole range of DENSITY, and FEEDBACK can
-go up to .6 to .8 before a sound sustains itself, where it was a third of the knob.
+of their number, keeps that level. Those that read the same place at the same moment are in step and add up in full: up to
+14 dB more with long, dense grains, which the limiter would then press flat. So GRAIN and SWARM look in every block where
+their grains read. They add up the levels of those that are within 1.5 ms of each other, and the root of the sums' squares
+tells how loud all grains are together. What is well above a single grain is turned down. This holds as well while TIME is
+modulated or a little random, while the recording is still short, and with FREEZE. Dense sound stays within about 6 dB of the
+input, and FEEDBACK can go up to .7 or more before a sound sustains itself, where it was a third of the knob.
 
 The built-in waves are recorded at the level at which the hardest note stays just below the limiter, so notes keep their
 full range from soft to hard, about 7 dB, in every mode.
 
 ## Spectral
 
-A partial that is moved is played at its own phase, which turns with the frequency it was moved to. The partials around a
-peak keep their distance in phase from it. Without the first, a transposed or frozen chord smears over the keys between.
-Without the second, it loses up to 6 dB. The module does neither. Above 11 kHz, partials move without this care.
+A partial that is moved is played at its own phase, which turns with the frequency it was moved to. Every partial beside a
+louder one takes the louder one's phase and half a turn, as the window makes it in the recording. Without the first, a
+transposed or frozen chord smears over the keys between. Without the second, neighbours cancel each other, and how much
+depends on the moment at which PITCH was turned: up to 15 dB. The module does neither. Above 11 kHz, partials move without
+this care.
+
+SHAPE below the middle rounds the levels of the partials down to coarse steps, so the faint ones go. The module's steps are
+fixed, made for a signal as hot as a module's, and at the level of a track they leave nothing. Here they are a share of the
+loudest partial of the last second or so.
+
+DENSITY below the middle renews only some of the partials, by chance, in every frame. At 0 a partial waits a minute on
+average, so a new sound comes in slowly.
 
 ## Modes
 
@@ -124,7 +135,7 @@ long, and by a glide when it is short. A loop is shorter than the recording by t
 filters and all levels move a little in every block. SEED in SPECTRAL and SIZE fully up there still cut hard. That is what
 those two do.
 
-A choke silences everything at once, reverb included, with a fade of 2 ms. It forgets the recording unless FREEZE is
+A choke silences everything at once, reverb included, with a fade of 2 ms. After it a live input is heard again. It forgets the recording unless FREEZE is
 on, and the up to 31 frames of input that wait for their block, which high feedback would build up again. On an instrument
 track, a frozen recording then stays silent until the next note.
 
@@ -209,6 +220,7 @@ fades. Nothing appears or disappears from one picture to the next.
   each module's own laws for amount, time and tone.
 - Wow and flutter and the limiter act on the wet sound only.
 - Dense grains that are in step are turned down before the limiter. On the modules the limiter does that.
+- SHAPE in SPECTRAL follows the level of the sound.
 - SPECTRAL stays in tune and at its level when it is transposed or frozen.
 - The spectral window keeps 4,096 points: 93 ms here, 128 ms at 32 kHz.
 - After ten seconds without input the second module starts to play its waves. Here only an instrument track does that.

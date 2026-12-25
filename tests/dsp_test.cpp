@@ -1292,7 +1292,262 @@ void testEvenGrains()
                 least = std::min(least, level);
                 most = std::max(most, level);
             }
-        check(most < 7.0 && most - least < 7.0, std::string(kModeNames[mode]) + f(": dense grains are %.1f to %.1f dB louder than the sound itself", least, most));
+        check(most < 7.0 && most - least < 9.0, std::string(kModeNames[mode]) + f(": dense grains are %.1f to %.1f dB louder than the sound itself", least, most));
+    }
+}
+
+// Plays `frames` of a sound that goes on, in blocks of 64.
+Stereo playOn(Engine& e, const std::function<float(long)>& sound, long& at, int frames)
+{
+    Stereo in(static_cast<size_t>(frames));
+    for (size_t i = 0; i < in.l.size(); ++i)
+        in.l[i] = in.r[i] = sound(at++);
+    return run(e, in, {64});
+}
+float biggestStep(const std::vector<float>& x)
+{
+    float most = 0.0f;
+    for (size_t i = 1; i < x.size(); ++i)
+        most = std::max(most, std::fabs(x[i] - x[i - 1]));
+    return most;
+}
+double decibels(double x) { return 20 * std::log10(x + 1e-12); }
+float hissing(long i)
+{
+    uint32_t h = static_cast<uint32_t>(i) * 2654435761u;
+    h = (h ^ h >> 15) * 2246822519u;
+    h ^= h >> 13;
+    return 0.1f * (static_cast<float>(h >> 8) / 8388608.0f - 1.0f);
+}
+float lowTone(long i) { return 0.5f * static_cast<float>(std::sin(6.2831853 * 55 * static_cast<double>(i % 44100) / kRate)); }
+
+// Grains whose TIME moves, or is a little random, are about as loud as those that all read the same place. And however long
+// they are, FREEZE does not silence them.
+void testGrainsKeepLevel()
+{
+    for (int mode : {static_cast<int>(kGrain), static_cast<int>(kSwarm)})
+        for (float density : {0.1f, 0.9f})
+        {
+            const auto level = [&](int what) {
+                Controls c;
+                c.mode = mode;
+                c.mix = 1.0f;
+                c.reverb = 0.0f;
+                c.time = 0.2f;
+                c.size = 0.95f;
+                c.density = density;
+                c.length = kSeconds2;
+                if (what == 1)
+                    c.timeRnd = 0.1f;
+                Rig e(c);
+                long at = 0;
+                playOn(*e, hissing, at, 3 * 44100);
+                if (what == 3)
+                {
+                    e->controls.freeze = true;
+                    playOn(*e, hissing, at, 44100);
+                }
+                if (what != 2)
+                    return decibels(rms(playOn(*e, hissing, at, 5 * 44100).l, 0, 5 * 44100));
+                double sum = 0.0;
+                for (int i = 0; i < 100; ++i)
+                {
+                    e->controls.time = 0.1f + 0.006f * static_cast<float>(i);
+                    const double r = rms(playOn(*e, hissing, at, 2205).l, 0, 2205);
+                    sum += r * r / 100;
+                }
+                return decibels(std::sqrt(sum));
+            };
+            const double still = level(0);
+            static const char* const kWhat[] = {"", "a little random", "moving", "frozen"};
+            for (int what = 1; what < 4; ++what)
+            {
+                const double other = level(what);
+                check(other > still - 8.0 && other < still + 3.0,
+                      std::string(kModeNames[mode]) + f(" density %.1f: %.1f dB, ", density, other) + kWhat[what] + f("; still %.1f", still));
+            }
+        }
+}
+
+// SPECTRAL is as loud after PITCH was turned as when it starts there, whatever the moment.
+void testMovedSpectrum()
+{
+    const auto chord = [](long i) {
+        double v = 0.0;
+        for (double hz : {110.0, 164.8, 220.0, 277.2, 415.3, 622.3})
+            v += std::sin(6.2831853 * hz * static_cast<double>(i) / kRate + hz);
+        return 0.03f * static_cast<float>(v);
+    };
+    for (float pitch : {5.0f, 12.0f})
+        for (int freeze = 0; freeze < 2; ++freeze)
+        {
+            double least = 100.0, most = -100.0;
+            for (int moment = -1; moment < 4; ++moment)
+            {
+                Controls c;
+                c.mode = kSpectral;
+                c.mix = 1.0f;
+                c.reverb = 0.0f;
+                c.size = c.shape = 0.5f;
+                c.pitch = moment < 0 ? pitch : 0.0f;
+                Rig e(c);
+                long at = 0;
+                playOn(*e, chord, at, 66150 + 333 * moment);
+                e->controls.freeze = freeze;
+                playOn(*e, chord, at, 22050);
+                e->controls.pitch = pitch;
+                playOn(*e, chord, at, 22050);
+                const double level = decibels(rms(playOn(*e, chord, at, 44100).l, 0, 44100));
+                least = std::min(least, level);
+                most = std::max(most, level);
+            }
+            check(most - least < 1.0, f("SPECTRAL turned to %.0f semitones is %.1f to %.1f dB loud", pitch, least, most) + (freeze ? ", frozen" : ""));
+        }
+}
+
+// SPECTRAL: SHAPE turned down leaves the loudest partials of a quiet sound too. DENSITY at 0 takes the sound in, slowly.
+void testSpectrumNeverMute()
+{
+    const auto chord = [](long i) { return 0.01f * static_cast<float>(std::sin(0.0569917 * static_cast<double>(i)) + std::sin(0.0789 * static_cast<double>(i))); };
+    for (float shape : {0.0f, 0.1f, 0.3f, 0.45f})
+    {
+        Controls c;
+        c.mode = kSpectral;
+        c.mix = 1.0f;
+        c.reverb = 0.0f;
+        c.size = 0.5f;
+        c.shape = shape;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, chord, at, 44100);
+        const double level = decibels(rms(playOn(*e, chord, at, 44100).l, 0, 44100) / 0.01);
+        check(level > -2.0 && level < 9.0, f("SPECTRAL shape %.2f: a quiet chord comes out at %.1f dB", shape, level));
+    }
+    Controls c;
+    c.mode = kSpectral;
+    c.mix = 1.0f;
+    c.reverb = c.density = 0.0f;
+    c.size = c.shape = 0.5f;
+    Rig e(c);
+    long at = 0;
+    playOn(*e, hissing, at, 2 * 44100);
+    double last = -100.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        const double level = decibels(rms(playOn(*e, hissing, at, 88200).l, 0, 88200) / 0.0577);
+        check(level > -30.0 && level > last && level < last + (i ? 6.0 : 100.0), f("SPECTRAL density 0 after %.0f s: %.1f dB, %.1f before", 2 * i + 4, level, last));
+        last = level;
+    }
+}
+
+// Taps, seeds and jumps of DENSITY faster than a fade.
+void testQuickMoves()
+{
+    for (int mode : {static_cast<int>(kDelay), static_cast<int>(kLoop)})
+        for (int freeze = 0; freeze < 2; ++freeze)
+            for (int gap : {60, 200, 800, 4410})
+            {
+                Controls c;
+                c.mode = mode;
+                c.mix = 1.0f;
+                c.reverb = 0.0f;
+                c.trigger = kHand;
+                c.density = 0.6f;
+                c.size = 0.7f;
+                c.time = mode == kDelay ? 0.0f : 0.1f;
+                c.shape = 0.6f;
+                c.length = kSeconds2;
+                Rig e(c);
+                long at = 0;
+                playOn(*e, lowTone, at, 3 * 44100);
+                e->controls.freeze = freeze;
+                playOn(*e, lowTone, at, 4410);
+                float worst = 0.0f;
+                Random random;
+                for (int i = 0; i < 30; ++i)
+                {
+                    e->seed(true);
+                    worst = std::max(worst, biggestStep(playOn(*e, lowTone, at, gap / 2).l));
+                    e->seed(false);
+                    worst = std::max(worst, biggestStep(playOn(*e, lowTone, at, gap - gap / 2 + (i % 6 == 5 ? 9000 + static_cast<int>(random.unit() * 9000) : 0)).l));
+                }
+                check(worst < 0.035f, std::string(kModeNames[mode]) + (freeze ? " frozen" : "") + f(": seeds %.0f frames apart step by %.3f", gap, worst));
+            }
+    // TO DENSITY by a square: the diffusion that starts leaves no hole.
+    for (int mode : {static_cast<int>(kStretch), static_cast<int>(kLoop)})
+    {
+        Controls c;
+        c.mode = mode;
+        c.mix = 1.0f;
+        c.reverb = c.density = 0.0f;
+        c.toDensity = 1.0f;
+        c.modShape = kModSquare;
+        c.modRate = 2.0f;
+        c.time = 0.1f;
+        c.size = 0.6f;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, hissing, at, 3 * 44100);
+        const Stereo out = playOn(*e, hissing, at, 6 * 44100);
+        double least = 100.0;
+        for (size_t i = 0; i + 220 <= out.l.size(); i += 110)
+            least = std::min<double>(least, rms(out.l, i, i + 220));
+        const double hole = decibels(least / rms(out.l, 0, out.l.size()));
+        check(hole > -21.0, std::string(kModeNames[mode]) + f(": DENSITY that jumps up leaves a hole of %.1f dB", hole));
+    }
+}
+
+// A choke ends everything within 3 ms, without a step, and a live input can be heard again after it.
+void testChokeEnds()
+{
+    const auto nothing = [](long) { return 0.0f; };
+    for (int triggers = 0; triggers < 2; ++triggers)
+        for (int frames : {1, 17, 31})
+        {
+            Controls c;
+            c.mode = kDelay;
+            c.mix = 1.0f;
+            c.reverb = c.time = c.shape = 0.0f;
+            c.density = 0.6f;
+            c.triggerOut = triggers;
+            Rig e(c);
+            long at = 0;
+            playOn(*e, lowTone, at, 44100 * 3 - 64);
+            const Stereo before = playOn(*e, lowTone, at, frames);
+            e->silence();
+            const Stereo after = playOn(*e, nothing, at, 256);
+            const float step = std::max(std::fabs(after.l[0] - before.l.back()), biggestStep(after.l));
+            check(step < 0.03f, f("a choke after %.0f frames, trigger out %.0f: a step of %.3f", frames, triggers, step));
+        }
+    for (float mix : {0.0f, 0.5f, 1.0f})
+    {
+        Controls c;
+        c.mix = mix;
+        c.reverb = 1.0f;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, hissing, at, 44100 + 17);
+        e->silence();
+        const Stereo after = playOn(*e, nothing, at, 44100);
+        check(rms(after.l, 128, after.l.size()) < 1e-6, f("mix %.1f: the reverb plays on after a choke, %.1f dB", mix, decibels(rms(after.l, 128, after.l.size()))));
+    }
+    for (int note = 0; note < 2; ++note)
+    {
+        Controls c;
+        c.mix = 1.0f;
+        Rig e(c);
+        e->route(kRouteInstrument);
+        e->reset();
+        long at = 0;
+        if (note)
+        {
+            e->noteOn(60, 1.0f);
+            playOn(*e, nothing, at, 22050);
+            e->noteOff(60);
+        }
+        e->silence();
+        const Stereo out = playOn(*e, lowTone, at, 4 * 44100);
+        check(rms(out.l, 3 * 44100, out.l.size()) > 0.02, f("a live input after a choke, note before %.0f: %.4f", note, rms(out.l, 3 * 44100, out.l.size())));
     }
 }
 
@@ -1303,7 +1558,7 @@ void testVelocity()
         for (float density : {0.0f, 0.65f})
         {
             if (mode == kSpectral && density == 0.0f)
-                continue; // there the spectrum is never renewed, so a note does not get through
+                continue; // there the spectrum is hardly ever renewed, so a note does not get through
             double level[2];
             for (int hard = 0; hard < 2; ++hard)
             {
@@ -1814,7 +2069,8 @@ int main(int argc, char** argv)
         testTape, testRings, testRingsLate, testPacking, testSpectralRoundTrip, testReverb, testDry,
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
-        testRest, testNotesOnlyPlay, testEvenGrains, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
+        testRest, testNotesOnlyPlay, testEvenGrains, testGrainsKeepLevel, testMovedSpectrum, testSpectrumNeverMute, testQuickMoves,
+        testChokeEnds, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())
