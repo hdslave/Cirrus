@@ -17,7 +17,7 @@ struct GrainEnvelope
     Stage stage = kDone;
     bool steepFall = false; // falls as t^4 rather than in a straight line
     float phase = 0.0f, smooth = 0.0f, last = 0.0f;
-    float length[3] = {}, step[3] = {}, bell[3] = {}; // bell: how far a stage is from a straight line, 0 .. 1
+    float length[3] = {}, step[3] = {};
 
     void set(float rise, float hold, float fall);
     // Writes the envelope for `n` frames and 0 up to the next multiple of 4; returns how many frames sound.
@@ -33,7 +33,6 @@ struct Grain
     int32_t step = 65536;
     float ll = 0, lr = 0, rl = 0, rr = 0;
     float steal = 1.0f, stealStep = 0.0f;
-    float share = 1.0f; // its level without the note's
     int remaining = 0;
     int kept = 0; // `remaining` while FREEZE holds it
     int done = 0; // frames of the current block already played
@@ -48,7 +47,7 @@ class GrainPool
 public:
     static constexpr int kMost = 40;
     static constexpr int kSafety = 256;         // grains fade out this close to the record head
-    static constexpr int kClosest = kBlock + 2 + Tape::kLag; // the nearest delay that only reads what has been written
+    static constexpr int kClosest = kBlock + 2; // the nearest delay that only reads what has been written
 
     void init(float sampleRate);
     void reset();
@@ -100,14 +99,12 @@ public:
     };
     void cloud(const Context& c, const Cloud& s, Random& random, Triggers& starts);
     // The level for this block, so that many grains are no louder than one.
-    float cloudGain() const { return cloudGain_ * evenGain_; }
+    float cloudGain() const { return cloudGain_; }
 
     void play(const Context& c, int until = kBlock);
     // Lets every grain fade out over `frames`.
     void fadeAll(const Context& c, int at, int frames);
-    void endBlock(bool cloud);
-    // The level for this block, so that many grains in step are not much louder than a few.
-    float evenGain() const { return evenGain_; }
+    void endBlock();
     // FREEZE: grains of the waves stay at the level they have, until new ones need their place.
     void hold();
     void release();
@@ -115,36 +112,17 @@ public:
 private:
     void playGrain(Grain& g, const Context& c, int until);
     void fadeOut(Grain& g, const Context& c, int at, int frames);
-    void putAside(const Grain& g);
     void sortAfterStart(const Context& c, int at, bool single);
     static void pan(Grain& g, bool stereo, float pan, float gain);
 
-    // Calls f for every grain that sounds, and forgets those that end. Silent ones cost nothing.
-    template <class F> void each(F f)
-    {
-        for (uint64_t left = live_; left != 0; left &= left - 1)
-        {
-            const int i = __builtin_ctzll(left);
-            f(grains_[i]);
-            settle(grains_[i]);
-        }
-    }
-    void settle(const Grain& g)
-    {
-        const uint64_t bit = uint64_t{1} << (&g - grains_);
-        live_ = g.active() ? live_ | bit : live_ & ~bit;
-    }
-
     Grain grains_[kMost];
-    uint64_t live_ = 0; // a bit for each grain that sounds
     uint8_t order_[kMost] = {};
     float sampleRate_ = 44100.0f, longest_ = 0.0f, minRise_ = 0.0f, minFall_ = 0.0f;
     int instant_ = 0, preemptive_ = 0, simple_ = 0;
     int sinceStart_ = 1;
     unsigned nextNote_ = 0;
 
-    float sizeHint_ = 0.0f, sinceCloud_ = 0.0f, cloudCount_ = 0.0f, cloudGain_ = 1.0f;
-    float together_ = 0.0f, evenGain_ = 1.0f;
+    float sizeHint_ = 0.0f, sinceCloud_ = 0.0f, cloudCount_ = 0.0f, cloudGain_ = 1.0f, cloudTarget_ = 1.0f;
 };
 
 } // namespace cirrus

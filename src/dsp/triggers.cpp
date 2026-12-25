@@ -4,25 +4,6 @@
 namespace cirrus
 {
 
-namespace
-{
-// Every bit that some seed of the block has, and in `all` those that every one has.
-inline uint8_t bitsOf(const uint8_t* seeds, uint8_t& all)
-{
-    uint32_t words[kBlock / 4], every = 0xffffffffu, any = 0;
-    std::memcpy(words, seeds, sizeof words);
-    for (uint32_t w : words)
-    {
-        every &= w;
-        any |= w;
-    }
-    every &= every >> 16;
-    any |= any >> 16;
-    all = static_cast<uint8_t>(every & (every >> 8));
-    return static_cast<uint8_t>(any | (any >> 8));
-}
-} // namespace
-
 void TriggerGenerator::init(float sampleRate)
 {
     phase_ = 0.0f;
@@ -59,10 +40,15 @@ void TriggerGenerator::train(const uint8_t* seeds, float frequency, bool randomi
         ratio_ = 1.0f;
     float f = clampf(frequency * ratio_, 0.000001f, 0.25f);
 
-    uint8_t all;
-    const uint8_t any = bitsOf(seeds, all);
+    uint32_t words[kBlock / 4], all = 0x01010101u, any = 0;
+    std::memcpy(words, seeds, sizeof words);
+    for (uint32_t w : words)
+    {
+        all &= w;
+        any |= w;
+    }
     const float after = phase_ + f * kBlock;
-    if ((all & kSeedHeld) && ! (any & kSeedStart) && after < 0.999f)
+    if (all == 0x01010101u && (any & 0x02020202u) == 0 && after < 0.999f)
     {
         phase_ = after; // held all through, and nothing falls into this block
         return;
@@ -105,12 +91,6 @@ void TriggerGenerator::clocked(const uint8_t* seeds, float density, Random& rand
     const int division = density < 0.48f ? kDivisions[divider_.process(density * 2.15f)] : 1;
     const float root = density < 0.48f ? 1.01f : std::max((density - 0.52f) * 2.15f, 0.0f);
     const float probability = root * root;
-    uint8_t all;
-    if (! (bitsOf(seeds, all) & (kSeedNow | kSeedStart)))
-    {
-        sinceTick_ = std::min(sinceTick_ + kBlock, 1 << 28);
-        return;
-    }
     for (int k = 0; k < kBlock; ++k, ++sinceTick_)
     {
         const bool byHand = (seeds[k] & kSeedNow) != 0; // neither counted nor left to chance

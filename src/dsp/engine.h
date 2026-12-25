@@ -126,23 +126,22 @@ public:
     void process(const float* inL, const float* inR, float* outL, float* outR, int frames);
 
     bool frozen() const { return frozen_; }
-    // Nothing sounds, nothing will without new input, and everything is ready to start again at once.
-    bool resting() const { return nothingLeft(); }
+    bool resting() const; // nothing sounds and nothing will without new input
     int untilBlock() const { return kBlock - at_; } // frames until the next block is made
     uint32_t tail() const; // frames until it rests
 
     // --- [main] recordings ---
     // Copies what is on the tape now. Safe while the audio thread runs.
     bool capture(Recording& to) const;
+    // Puts a recording on the tape, frozen, at the start of the next block. Safe while the audio thread runs.
+    bool recall(const Recording& from);
+    void cancelRecall(); // when the audio thread has not come to it yet
     // [main] While this stays the same, so does what capture() gives. It moves with every block that is recorded.
     uint32_t recording() const { return written_.load(std::memory_order_acquire) + generation_.load(std::memory_order_acquire) + recalls_; }
     // [main] Is it still what the last recall() brought, when recording() gave `at`?
     bool recalled(uint32_t at) const;
     // [main] The mode it would be stored with; without `known`, a recall is still on its way.
     int recordedMode(bool& known) const;
-    // Puts a recording on the tape, frozen, at the start of the next block. Safe while the audio thread runs.
-    bool recall(const Recording& from);
-    void cancelRecall(); // when the audio thread has not come to it yet
 
     // --- [any] for the screen ---
     struct View
@@ -172,32 +171,27 @@ private:
     };
     struct Standby
     {
+        uint32_t number = 0; // of the recall
+        uint8_t loudness[kOverview] = {};
         int recorded = 0;
         Layout layout;
         bool textures = false;
         int mode = kGrain;
         uint8_t waves = 0;
-        uint32_t number = 0; // of the recall
-        uint8_t loudness[kOverview] = {};
     };
 
-    bool nothingLeft() const;
-    void stopWet();
-    void cutFeedback();
     void block();
     void smooth();
     void change();
     Layout wantedLayout() const;
     void freeze();
     void inputBlock(bool waves, float* l, float* r);
-    void feedbackSoft(float* l, float* r, const Ramp::Line& amount);
-    void feedbackLimit(float* l, float* r, const Ramp::Line& amount);
+    void feedbackSoft(float* l, float* r, float amount);
+    void feedbackLimit(float* l, float* r, float amount);
     void record(const float* l, const float* r);
     void afterFirst(int mode, float feedback);
-    template <bool high> void filterInOut(Svf (&filters)[2], float* l, float* r, float& mix, float target);
     void show(int part, bool on);
     void clockSeeds(int from, int to);
-    float waveLevel() const;
     int notesNow(float* semitones, float* levels) const;
 
     // Sound
@@ -227,7 +221,7 @@ private:
     int at_ = 0;
     alignas(16) float in_[2][kBlock + kPad] = {}, out_[2][kBlock + kPad] = {}, back_[2][kBlock + kPad] = {};
     uint8_t hand_[kBlock] = {}, ticks_[kBlock] = {};
-    Ramp dry_, wet_, mono_, inGain_, voiceLevel_, heard_, direct_, feedback_, cloud_, room_;
+    Ramp dry_, wet_, mono_, inGain_;
     Ramp::Line dryLine_ = {1.0f, 0.0f}, monoLine_ = {0.0f, 0.0f};
     struct Levels
     {
@@ -255,11 +249,7 @@ private:
     // What runs
     int mode_ = kGrain;
     Layout layout_;
-    float lowAt_ = 0.0f, highAt_ = -108.0f;    // where SHAPE's filters are, in semitones
-    float lowMix_ = 0.0f, highMix_ = 0.0f;     // how much of them is heard
-    float sourceLevel_ = 1.0f; // the source fades out before it changes
     float duck_ = 0.0f;        // 0 .. 1, the wet sound's level around changes
-    Ending ending_; // of what a choke cuts off
     float crossing_ = -1.5f;   // GRAIN: seconds into the delay part (above 0) or away from it
     bool wasDelay_ = false, wavesOn_ = false;
     bool frozen_ = false;
@@ -267,11 +257,6 @@ private:
     static constexpr int kTailBlocks = 4;
     float tailKept_[2][kTailBlocks * kBlock] = {};
     int tailStored_ = 0, tailBlend_ = 0;
-    static constexpr int kFadeIn = 8; // blocks
-    int joint_ = 0;
-    float opened_ = 0.0f, opens_ = 1.0f; // how far a tape that was empty has faded in, and how much more it does in a block
-    float jointL_ = 0.0f, jointR_ = 0.0f;
-    bool listening_ = false; // something comes in, or did a moment ago
 
     // Notes and seeds
     struct Note
@@ -286,8 +271,6 @@ private:
     bool tapeNotes_ = false; // GRAIN, frozen waves: new grains come from the tape
     float lastVelocity_ = 1.0f, noteLevel_ = 1.0f;
     bool noteSeen_ = false;
-    bool hushed_ = false; // choked: silent until the next note or SEED
-    bool deaf_ = false; // choked in this block: its input is dropped
     bool seedHeld_ = false, seedStart_ = false, glitchAsked_ = false;
     Route route_ = kRouteUnknown;
     int unheard_ = 1 << 24; // blocks since the input was last loud enough to count as one
@@ -303,8 +286,8 @@ private:
     int quietIn_ = 0, quietOut_ = 0;
     static constexpr int kShowParts = 16;
     int showPart_ = 0;
-    bool showed_ = false;                     // the picture still has something on it
-    int16_t bands_[kOverview + 1] = {};       // first partial of each band in the picture of the spectrum
+    bool showed_ = false;               // the picture still has something on it
+    int16_t bands_[kOverview + 1] = {}; // first partial of each band in the picture of the spectrum
 
     // Exchange with the main thread
     enum : uint32_t { kFreeBuffer, kReady, kBusy };
@@ -319,14 +302,14 @@ private:
     bool holdFreeze_ = false; // a recalled tape stays frozen until the control has said so once
     int holdBlocks_ = 0;
     std::atomic<uint32_t> generation_{0}; // odd while the layout is being changed
-    std::atomic<uint32_t> written_{0};    // moves with every block that may change what is recorded
-    uint32_t recalls_ = 0;                // [main]
-    std::atomic<uint32_t> arrived_{0}, arrivedAt_{0}; // the recall that is on the tape, and written_ + generation_ then
-    uint32_t published_ = 0;              // [audio] how the recording is described
     std::atomic<const int16_t*> seenData_{nullptr};
     std::atomic<int> seenWords_{0}, seenHead_{0}, seenRecorded_{0}, seenMode_{0}, seenCharacter_{0}, seenLength_{0};
     std::atomic<bool> seenStereo_{true}, seenFrozen_{false};
     std::atomic<uint8_t> seenWaves_{0};
+    std::atomic<uint32_t> written_{0};    // moves with every block that may change what is recorded
+    uint32_t recalls_ = 0;                // [main]
+    std::atomic<uint32_t> arrived_{0}, arrivedAt_{0}; // the recall that is on the tape, and written_ + generation_ then
+    uint32_t published_ = 0;              // [audio] how the recording is described
     void publish(bool layoutToo);
 
     View view_;

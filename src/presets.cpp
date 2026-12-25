@@ -39,7 +39,7 @@ const Preset kPresets[] = {
     {"clicks", "Clicks and Crumbs",
      {{pMode, kGrain}, {pTime, 0.3}, {pSize, 0.41}, {pDensity, 0.86}, {pShape, 0.08}, {pTimeRnd, 1.0}, {pPitchRnd, 0.35}, {pSpread, 1.0}, {pMix, 0.5}, {pReverb, 0.2}}},
     {"eighth-notes", "Cut in Eighths",
-     {{pMode, kGrain}, {pTime, 0.0}, {pSize, 0.6}, {pDensity, 0.5}, {pShape, 0.3}, {pTrigger, kClock}, {pClock, 7}, {pTimeRnd, 0.35}, {pSpread, 0.6}, {pMix, 0.5}, {pReverb, 0.2}}},
+     {{pMode, kGrain}, {pTime, 0.0}, {pSize, 0.53}, {pDensity, 0.5}, {pShape, 0.3}, {pTrigger, kClock}, {pClock, 7}, {pTimeRnd, 0.35}, {pSpread, 0.6}, {pMix, 0.6}, {pReverb, 0.15}}},
     {"sixteenth-rain", "Sixteenth Rain",
      {{pMode, kGrain}, {pTime, 0.25}, {pSize, 0.55}, {pDensity, 0.75}, {pShape, 0.2}, {pTrigger, kClock}, {pClock, 9}, {pTimeRnd, 0.8}, {pPitch, 12}, {pSpread, 1.0}, {pMix, 0.45}, {pReverb, 0.45}}},
     {"hold-seed", "Hold SEED",
@@ -56,7 +56,7 @@ const Preset kPresets[] = {
     {"many-taps", "Many Taps",
      {{pMode, kDelay}, {pTime, 0.0}, {pDensity, 0.62}, {pShape, 0.0}, {pFeedback, 0.55}, {pMix, 0.5}, {pReverb, 0.35}}},
     {"comb", "Ringing Comb",
-     {{pMode, kDelay}, {pTime, 0.0}, {pDensity, 0.93}, {pShape, 0.0}, {pFeedback, 0.82}, {pMix, 0.08}, {pReverb, 0.15}}},
+     {{pMode, kDelay}, {pTime, 0.0}, {pDensity, 0.93}, {pShape, 0.0}, {pFeedback, 0.86}, {pMix, 0.14}, {pReverb, 0.2}}},
     {"beat-slicer", "Beat Slicer",
      {{pMode, kDelay}, {pTime, 0.0}, {pDensity, 0.5}, {pTrigger, kClock}, {pClock, 5}, {pShape, 0.15}, {pTimeRnd, 0.6}, {pFeedback, 0.0}, {pMix, 1.0}, {pReverb, 0.05}, {pFreeze, 0}}},
     // SWARM
@@ -91,7 +91,7 @@ const Preset kPresets[] = {
     {"wave-cloud", "Wave Cloud (notes)",
      {{pMode, kGrain}, {pSource, kWavesOnly}, {pTime, 0.35}, {pSize, 0.78}, {pDensity, 0.78}, {pShape, 0.65}, {pTimeRnd, 0.25}, {pPitchRnd, 0.02}, {pSpread, 1.0}, {pMix, 1.0}, {pReverb, 0.5}, {pBank, 1}}},
     {"wave-plucks", "Wave Plucks (notes)",
-     {{pMode, kGrain}, {pSource, kAuto}, {pTrigger, kHand}, {pTime, 0.3}, {pSize, 0.66}, {pDensity, 0.5}, {pShape, 0.12}, {pTimeRnd, 0.3}, {pSpread, 0.5}, {pMix, 1.0}, {pReverb, 0.4}, {pBank, 4}}},
+     {{pMode, kGrain}, {pSource, kAuto}, {pTrigger, kHand}, {pTime, 0.3}, {pSize, 0.66}, {pDensity, 0.0}, {pShape, 0.12}, {pTimeRnd, 0.3}, {pSpread, 0.5}, {pMix, 1.0}, {pReverb, 0.4}, {pBank, 4}}},
 };
 
 const clap_preset_discovery_provider_descriptor_t kProvider = {CLAP_VERSION_INIT, "com.hdslave.cirrus-presets", "Cirrus", "hdslave"};

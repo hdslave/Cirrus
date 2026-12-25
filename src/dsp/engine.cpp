@@ -14,9 +14,9 @@ namespace
 constexpr float kCrossing = 1.5f, kCrossingFade = 0.75f; // seconds
 constexpr float kHeardInput = 0.003f;                    // -50 dB: above the hiss of an open input
 constexpr float kForgetInput = 10.0f;                    // seconds
-constexpr float kSweep = 5.0f;                          // semitones a block that SHAPE's filters may move
 constexpr int kDuckBlocks = 6;                           // 4 ms at 44.1 kHz
 constexpr float kDelaySize = 0.99f, kGrainSize = 0.98f;
+constexpr int kMargin = 4096; // frames
 
 inline size_t aligned(size_t bytes) { return (bytes + 63) & ~static_cast<size_t>(63); }
 
@@ -31,6 +31,14 @@ CIRRUS_INLINE F4 soft4(F4 x)
     x = vmax(vmin(x, splat(3.0f)), splat(-3.0f));
     const F4 x2 = x * x;
     return ratioOf(x * (splat(27.0f) + x2), splat(27.0f) + splat(9.0f) * x2);
+}
+
+CIRRUS_NOINLINE float peakOfBlock(const float* l, const float* r)
+{
+    F4 m = splat(0.0f);
+    for (int k = 0; k < kBlock; k += 4)
+        m = vmax(m, vmax(vabs(load(l + k)), vabs(load(r + k))));
+    return peakOf(m);
 }
 
 // The limiter takes a few frames to act. What gets past it bends towards 2 here; nothing up to 1 changes.
@@ -52,13 +60,6 @@ CIRRUS_NOINLINE void mend(float* x)
     for (int k = 0; k < kBlock; ++k)
         x[k] = std::isfinite(x[k]) ? clampf(x[k], -kLoudest, kLoudest) : 0.0f;
 }
-
-// How far a copy of a tape that is running stays ahead of the record head, in frames.
-constexpr int kMargin = 4096;
-
-// An echo that dies away after the input has been silent for this long (seconds) may end; until then the recording is
-// dithered.
-constexpr float kStillListens = 0.25f;
 
 // How loud each mode's wet sound is made, so that it is about as loud as the dry sound with the default settings.
 constexpr float kWetGain[kModes] = {2.0f, 1.5f, 1.7f, 1.6f, 1.2f, 1.8f};
@@ -141,6 +142,7 @@ void Engine::reset()
     }
     first_ = true;
     grains_.reset();
+    delay_.reset();
     looper_.reset();
     stretcher_.reset();
     reverb_.clear();
@@ -149,12 +151,8 @@ void Engine::reset()
     voice_.reset();
     modulator_.reset();
     generator_.init(sampleRate_);
-    delay_.init(sampleRate_);
-    for (Ramp* ramp : {&dry_, &wet_, &mono_, &inGain_, &voiceLevel_, &heard_, &direct_, &feedback_, &cloud_, &room_})
-        *ramp = Ramp();
-    lowMix_ = highMix_ = 0.0f;
-    feedbackLimiter_.init(sampleRate_, 0.95f);
-    wetLimiter_.init(sampleRate_, 0.9f);
+    feedbackLimiter_.init(1.0f / sampleRate_, 0.95f);
+    wetLimiter_.init(1.0f / (sampleRate_ * 4.0f), 0.9f);
     for (int c = 0; c < 2; ++c)
     {
         dcBlock_[c] = Svf();
@@ -169,23 +167,18 @@ void Engine::reset()
     std::memset(hand_, 0, sizeof hand_);
     std::memset(ticks_, 0, sizeof ticks_);
     darkL_ = darkR_ = 0.0f;
-    sourceLevel_ = 1.0f;
-    deaf_ = false;
     at_ = 0;
     random_.state = 0x21;
     duck_ = 0.0f;
     freezeLevel_ = frozen_ ? 1.0f : 0.0f;
-    ending_.reset();
-    tailStored_ = tailBlend_ = joint_ = 0;
-    opened_ = 0.0f; // in a moment: most sounds begin with the playback
-    opens_ = 1.0f;
+    tailStored_ = tailBlend_ = 0;
     crossing_ = -kCrossing;
     wasDelay_ = false;
     noteCount_ = 0;
     noteSeen_ = false;
     tapeNotes_ = true;
     noteLevel_ = 1.0f;
-    seedHeld_ = seedStart_ = glitchAsked_ = hushed_ = false;
+    seedHeld_ = seedStart_ = glitchAsked_ = false;
     freeBeat_ = 0.0;
     lastTick_ = -1;
     wasPlaying_ = false;
@@ -216,7 +209,6 @@ void Engine::noteOn(int key, float velocity)
     lastKey_ = key;
     lastVelocity_ = velocity;
     noteSeen_ = true;
-    hushed_ = false;
     seedStart_ = true;
     tapeNotes_ = tapeNotes_ || frozen_;
 }
@@ -239,76 +231,31 @@ void Engine::noteOff(int key)
 
 void Engine::notesOff() { noteCount_ = 0; }
 
-// Everything between the tape and the reverb starts afresh.
-void Engine::stopWet()
-{
-    grains_.reset();
-    delay_.reset();
-    looper_.reset();
-    stretcher_.reset();
-    shifter_.clear();
-    diffuser_.clear();
-    cutFeedback();
-    for (int c = 0; c < 2; ++c)
-    {
-        lowPass_[c].reset();
-        highPass_[c].reset();
-    }
-    lowAt_ = 0.0f;
-    highAt_ = -108.0f;
-    lowMix_ = highMix_ = 0.0f;
-    wetLimiter_.reset();
-}
-
-// Nothing of what played goes around once more. The filters on the way would ring.
-void Engine::cutFeedback()
-{
-    std::memset(back_, 0, sizeof back_);
-    feedbackLimiter_.reset();
-    for (int c = 0; c < 2; ++c)
-    {
-        dcBlock_[c].reset();
-        feedbackFilter_[c].reset();
-    }
-    darkL_ = darkR_ = 0.0f;
-}
-
 void Engine::silence()
 {
     notesOff();
     seedHeld_ = false;
-    stopWet();
-    machine_.clear();
+    grains_.reset();
+    delay_.reset();
+    looper_.reset();
+    stretcher_.reset();
     reverb_.clear();
-    voice_.reset();
-    // What a key started stays silent until the next one, FREEZE or not. A track's effect gets no keys and plays on.
-    hushed_ = (frozen_ && (route_ == kRouteInstrument || noteSeen_)) || (wavesOn_ && wavesNeedNotes());
-    // The output comes down in three milliseconds, and what else waits in the block is dropped.
-    ending_.begin(out_[0], out_[1], at_ + 1);
-    for (float* o : out_)
-        std::memset(o + at_ + 1, 0, sizeof(float) * static_cast<size_t>(kBlock + kPad - 1 - at_));
-    ending_.process(out_[0] + at_ + 1, out_[1] + at_ + 1, kBlock - 1 - at_, false);
-    duck_ = wet_.now = voiceLevel_.now = 0.0f;
-    // The input that still waits for its block belongs to what was cut off: high feedback would build it up again.
-    sourceLevel_ = heard_.now = 0.0f;
-    deaf_ = true;
-    pulse_ = 0;
+    std::memset(back_, 0, sizeof back_);
+    // What is already in the output block fades within it.
+    for (int c = 0; c < 2; ++c)
+        for (int k = 0; k < kBlock; ++k)
+            out_[c][k] *= std::max(1.0f - static_cast<float>(std::max(k - at_, 0)) * (1.0f / 16.0f), 0.0f);
+    duck_ = 0.0f;
     if (! frozen_)
     {
         generation_.fetch_add(1, std::memory_order_acq_rel);
         tape_.forget();
-        if (mode_ == kSpectral)
-        {
-            spectral_.reset();
-            texturesFilled_ = 0;
-        }
         generation_.fetch_add(1, std::memory_order_acq_rel);
     }
 }
 
 void Engine::seed(bool held)
 {
-    hushed_ = hushed_ && ! held;
     seedStart_ = seedStart_ || (held && ! seedHeld_);
     tapeNotes_ = tapeNotes_ || (held && frozen_);
     glitchAsked_ = glitchAsked_ || held;
@@ -331,12 +278,6 @@ int Engine::wavesKey() const
 {
     const int key = noteSeen_ ? lastKey_ : 48;
     return mode_ == kGrain ? std::min(std::max(key + static_cast<int>(std::lround(now_.pitch)), 0), 127) : key;
-}
-
-// How loud the wave voice is. On the tape it is as loud as leaves the hardest note just below the limiter.
-float Engine::waveLevel() const
-{
-    return (noteSeen_ ? 0.25f + 0.75f * lastVelocity_ : 1.0f) * (mode_ == kGrain ? 1.0f : 0.9f / kWetGain[mode_]);
 }
 
 int Engine::notesNow(float* semitones, float* levels) const
@@ -415,17 +356,6 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
             float* const wl = out_[0] + at_ + 1;
             float* const wr = out_[1] + at_ + 1;
             const bool pulses = monoLine_.from > 0.0f || monoLine_.step != 0.0f;
-            const F4 dryFrom = splat(dryLine_.from), dryStep = splat(dryLine_.step), four = splat(4.0f);
-            F4 at = ramp4(static_cast<float>(at_ + from + 1), 1.0f);
-            for (; ! pulses && from + 4 <= to; from += 4)
-            {
-                const F4 l = load(xl + from), r = load(xr + from), g = dryFrom + dryStep * at;
-                store(in_[0] + at_ + from, l);
-                store(in_[1] + at_ + from, r);
-                store(yl + from, l * g + load(wl + from));
-                store(yr + from, r * g + load(wr + from));
-                at = at + four;
-            }
             for (int k = from; k < to; ++k)
             {
                 const float l = xl[k], r = xr[k]; // the host's buffers may be one and the same
@@ -544,8 +474,7 @@ void Engine::change()
 {
     const Layout wanted = wantedLayout();
     const bool arrives = standbyState_.load(std::memory_order_acquire) == kReady;
-    // Frozen before anything was recorded, the tape still needs its length.
-    const bool relayout = ! (wanted == layout_) && (! frozen_ || layout_.words == 0);
+    const bool relayout = ! (wanted == layout_) && ! frozen_;
     const bool remode = controls.mode != mode_ && ! (holdFreeze_ && holdBlocks_ < 8);
     if (! frozen_ && ! relayout)
         layout_ = wanted; // the same tape by another name
@@ -555,25 +484,20 @@ void Engine::change()
     }
     else if (! (arrives || relayout || remode))
     {
-        duck_ = hushed_ ? 0.0f : std::min(duck_ + 1.0f / kDuckBlocks, 1.0f);
+        duck_ = std::min(duck_ + 1.0f / kDuckBlocks, 1.0f);
         return;
     }
-    if (duck_ > 0.0f)
-    {
-        // The block that ends in silence still belongs to the old sound.
-        duck_ = duck_ > 1.01f / kDuckBlocks ? duck_ - 1.0f / kDuckBlocks : 0.0f;
+    duck_ = std::max(duck_ - 1.0f / kDuckBlocks, 0.0f);
+    if (duck_ > 0.001f)
         return;
-    }
+    duck_ = 0.0f;
 
-    bool stops = true;
     if (arrives)
     {
         uint32_t expected = kReady;
         if (standbyState_.compare_exchange_strong(expected, kBusy, std::memory_order_acq_rel))
         {
             generation_.fetch_add(1, std::memory_order_acq_rel);
-            if (standby_.mode == kSpectral)
-                spectral_.reset(); // nothing of what it played before
             if (standby_.textures)
                 for (int i = 0; i < 2; ++i)
                     spectral_.exchange(i, standbyTextures_[i], standbyTurns_[i]);
@@ -594,7 +518,7 @@ void Engine::change()
             freezeLevel_ = 1.0f;
             holdFreeze_ = true;
             holdBlocks_ = 0;
-            tailStored_ = tailBlend_ = joint_ = 0;
+            tailStored_ = tailBlend_ = 0;
             const uint32_t number = standby_.number;
             standbyState_.store(kFreeBuffer, std::memory_order_release);
             publish(true); // before anyone may read again, or an old recording would be taken for the new one
@@ -607,13 +531,6 @@ void Engine::change()
         if (relayout)
         {
             generation_.fetch_add(1, std::memory_order_acq_rel);
-            // SPECTRAL plays from its own memory, so its sound goes on. A gap in what feeds back would smear into a burst.
-            stops = first_ || remode || mode_ != kSpectral || wanted.stereo != layout_.stereo;
-            if (mode_ == kSpectral && wanted.stereo != layout_.stereo)
-            {
-                spectral_.reset(); // the other side holds what it heard long ago
-                texturesFilled_ = 0;
-            }
             layout_ = wanted;
             tape_.words = layout_.words;
             tape_.stereo = layout_.stereo;
@@ -621,12 +538,7 @@ void Engine::change()
             for (auto& v : view_.loudness)
                 v.store(0, std::memory_order_relaxed);
             column_ = -1;
-            tailStored_ = tailBlend_ = joint_ = 0;
-            if (! first_) // in the middle of a sound
-            {
-                opened_ = 0.0f;
-                opens_ = 1.0f / static_cast<float>(kFadeIn);
-            }
+            tailStored_ = tailBlend_ = 0;
             publish(true);
             generation_.fetch_add(1, std::memory_order_acq_rel);
         }
@@ -641,8 +553,18 @@ void Engine::change()
             crossing_ = now_.size > kDelaySize && mode_ == kGrain ? kCrossing : -kCrossing;
         }
     }
-    if (stops)
-        stopWet();
+    grains_.reset();
+    delay_.reset();
+    looper_.reset();
+    stretcher_.reset();
+    shifter_.clear();
+    std::memset(back_, 0, sizeof back_);
+    for (int c = 0; c < 2; ++c)
+    {
+        lowPass_[c].reset();
+        highPass_[c].reset();
+        feedbackFilter_[c].reset();
+    }
 }
 
 void Engine::freeze()
@@ -667,12 +589,8 @@ void Engine::freeze()
     else if (! wanted && frozen_)
     {
         frozen_ = false;
-        hushed_ = false;
         grains_.release();
         tailBlend_ = tailStored_;
-        joint_ = tailStored_ == 0 && tape_.recorded > 0 ? kFadeIn : 0;
-        jointL_ = tape_.latest(0);
-        jointR_ = tape_.latest(tape_.stereo ? 1 : 0);
     }
     freezeLevel_ += ((frozen_ ? 1.0f : 0.0f) - freezeLevel_) * 0.5f * blockSeconds_; // two seconds
 }
@@ -696,16 +614,13 @@ void Engine::inputBlock(bool waves, float* l, float* r)
         const float key = noteCount_ > 0 || noteSeen_ ? static_cast<float>(lastKey_ - 48) : 0.0f;
         const float semitones = (mode_ == kGrain ? now_.pitch + (sPitch_.routed ? sPitch_.cv * std::max(sPitch_.amount, 0.0f) : 0.0f) : 0.0f) + key;
         voice_.render(controls.bank, kCrush[controls.character], frozen_, wave, semitones, gate, random_, l);
-        const float next = approach(noteLevel_, waveLevel(), 0.2f), step = (next - noteLevel_) * (1.0f / kBlock);
-        F4 g = ramp4(noteLevel_ + step, step);
-        const F4 dg = splat(4.0f * step);
-        noteLevel_ = next;
+        noteLevel_ = approach(noteLevel_, noteSeen_ ? 0.25f + 0.75f * lastVelocity_ : 1.0f, 0.2f);
+        const F4 g = splat(noteLevel_);
         for (int k = 0; k < kBlock; k += 4)
         {
             const F4 x = load(l + k) * g;
             store(l + k, x);
             store(r + k, x);
-            g = g + dg;
         }
         return;
     }
@@ -716,7 +631,7 @@ void Engine::inputBlock(bool waves, float* l, float* r)
     const Ramp::Line g = inGain_.to(first_ ? wanted : approach(inGain_.now, wanted, 0.1f));
     const float from = first_ ? wanted : g.from, step = first_ ? 0.0f : g.step;
     // Boosted sound bends instead of breaking.
-    const bool boosted = std::max(from, wanted) > 1.0f;
+    const F4 bend = splat(clamp01((wanted - 1.0f) * 0.25f));
     F4 v = ramp4(from + step, step);
     const F4 dv = splat(4.0f * step), half = splat(0.5f);
     const bool stereo = layout_.stereo;
@@ -725,9 +640,8 @@ void Engine::inputBlock(bool waves, float* l, float* r)
         F4 a = load(in_[0] + k) * v, b = load(in_[1] + k) * v;
         if (! stereo)
             a = b = (a + b) * half;
-        if (boosted)
+        if (wanted > 1.0f)
         {
-            const F4 bend = vmin(vmax((v - splat(1.0f)) * splat(0.25f), splat(0.0f)), splat(1.0f));
             a = a + (soft4(a) - a) * bend;
             b = b + (soft4(b) - b) * bend;
         }
@@ -738,44 +652,36 @@ void Engine::inputBlock(bool waves, float* l, float* r)
 }
 
 // The second module's feedback for the coarse characters: into a limiter, then a soft clipper.
-CIRRUS_NOINLINE void Engine::feedbackSoft(float* l, float* r, const Ramp::Line& amount)
+CIRRUS_NOINLINE void Engine::feedbackSoft(float* l, float* r, float amount)
 {
     const float most = wasDelay_ ? 1.5f : 3.0f;
     const float drive = controls.character == kWornTape ? 1.75f : 1.3f;
     alignas(16) float sl[kBlock], sr[kBlock];
-    const F4 gain = splat(most / drive), d = splat(drive), df = splat(4.0f * amount.step);
-    F4 f = ramp4(amount.at(1), amount.step);
+    const F4 g = splat(amount * most / drive), d = splat(drive), f = splat(amount);
     for (int k = 0; k < kBlock; k += 4)
     {
-        const F4 g = f * gain;
         store(sl + k, load(l + k) + load(back_[0] + k) * g);
         store(sr + k, load(r + k) + load(back_[1] + k) * g);
-        f = f + df;
     }
-    feedbackLimiter_.process(sl, sr);
-    f = ramp4(amount.at(1), amount.step);
+    feedbackLimiter_.process(sl, sr, kBlock);
     for (int k = 0; k < kBlock; k += 4)
     {
         const F4 a = load(l + k), b = load(r + k);
         store(l + k, a + (soft4(load(sl + k) * d) - a) * f);
         store(r + k, b + (soft4(load(sr + k) * d) - b) * f);
-        f = f + df;
     }
 }
 
 // The same for the clean one: only a limiter.
-CIRRUS_NOINLINE void Engine::feedbackLimit(float* l, float* r, const Ramp::Line& amount)
+CIRRUS_NOINLINE void Engine::feedbackLimit(float* l, float* r, float amount)
 {
-    const F4 most = splat(wasDelay_ ? 1.5f : 3.0f), da = splat(4.0f * amount.step);
-    F4 a = ramp4(amount.at(1), amount.step);
+    const F4 g = splat(amount * amount * (wasDelay_ ? 1.5f : 3.0f));
     for (int k = 0; k < kBlock; k += 4)
     {
-        const F4 g = a * a * most;
         store(l + k, load(l + k) + load(back_[0] + k) * g);
         store(r + k, load(r + k) + load(back_[1] + k) * g);
-        a = a + da;
     }
-    feedbackLimiter_.process(l, r);
+    feedbackLimiter_.process(l, r, kBlock);
 }
 
 void Engine::record(const float* l, const float* r)
@@ -803,30 +709,14 @@ void Engine::record(const float* l, const float* r)
             x[0][k] = crossfade(tailKept_[0][done * kBlock + k], l[k], t);
             x[1][k] = crossfade(tailKept_[1][done * kBlock + k], r[k], t);
         }
-        tape_.write(x[0], x[1], character, 1.0f, 1.0f, listening_);
+        tape_.write(x[0], x[1], character, 1.0f, 1.0f);
         --tailBlend_;
-    }
-    else if (joint_ > 0)
-    {
-        // A recording that was put there says nothing of what came after it: its last sound fades out, the new one in.
-        alignas(16) float x[2][kBlock];
-        const float step = 1.0f / static_cast<float>(kFadeIn * kBlock);
-        float t = static_cast<float>((kFadeIn - joint_) * kBlock) * step;
-        for (int k = 0; k < kBlock; ++k, t += step)
-        {
-            x[0][k] = crossfade(jointL_, l[k], t);
-            x[1][k] = crossfade(jointR_, r[k], t);
-        }
-        tape_.write(x[0], x[1], character, 1.0f, 1.0f, listening_);
-        --joint_;
     }
     else
     {
-        if (tape_.recorded == 0)
-            tape_.lead();
-        const float from = opened_;
-        opened_ = std::min(opened_ + opens_, 1.0f);
-        tape_.write(l, r, character, from, opened_, listening_);
+        // The first block of an empty tape fades in.
+        const float from = tape_.recorded == 0 ? 0.0f : 1.0f;
+        tape_.write(l, r, character, from, 1.0f);
     }
 
     const int at = (tape_.head == 0 ? tape_.capacity() : tape_.head) - kBlock;
@@ -855,48 +745,29 @@ void Engine::afterFirst(int mode, float feedback)
             semitones += static_cast<float>(lastKey_ - rootKey());
         const float ratio = semitonesToRatio(clampf(semitones, -48.0f, 36.0f));
         const bool needed = ! frozen_ || looper_.synced();
-        shifter_.process(l, r, ratio, sSize_.base, needed ? clamp01(100.0f * (std::fabs(ratio - 1.0f) - 0.001f)) : 0.0f, listening_);
+        shifter_.process(l, r, ratio, sSize_.base, needed ? clamp01(100.0f * (std::fabs(ratio - 1.0f) - 0.001f)) : 0.0f);
     }
     if (mode == kLoop || mode == kStretch)
     {
-        // SHAPE closes a low-pass to the left and opens a high-pass to the right. They move without a step.
+        const float low = std::min(0.5f * semitonesToRatio((shape < 0.5f ? shape - 0.5f : 0.0f) * 216.0f), 0.499f);
+        const float high = std::min(0.25f * semitonesToRatio((shape < 0.5f ? -0.5f : shape - 1.0f) * 216.0f), 0.499f);
         const float rate = 32000.0f / sampleRate_; // the corner frequencies of the module, in hertz
-        const float lowTo = shape < 0.5f ? (shape - 0.5f) * 216.0f : 0.0f, highTo = shape < 0.5f ? -108.0f : (shape - 1.0f) * 216.0f;
-        lowAt_ += clampf(lowTo - lowAt_, -kSweep, kSweep);
-        highAt_ += clampf(highTo - highAt_, -kSweep, kSweep);
-        if (lowAt_ < 0.0f || lowMix_ > 0.0f)
+        if (shape < 0.5f)
         {
-            const float low = std::min(0.5f * semitonesToRatio(lowAt_), 0.499f);
-            lowPass_[0].set(std::min(low * std::min(rate + (1.0f - rate) * (1.0f + lowAt_ * (1.0f / 108.0f)), 1.0f), 0.49f),
+            lowPass_[0].set(std::min(low * std::min(rate + (1.0f - rate) * shape * 2.0f, 1.0f), 0.49f),
                             1.0f + 3.0f * (1.0f - feedback) * (0.5f - low));
-            filterInOut<false>(lowPass_, l, r, lowMix_, lowAt_ < 0.0f ? 1.0f : 0.0f);
+            lowPass_[1].copy(lowPass_[0]);
+            lowPass_[0].process<false>(l, kBlock);
+            lowPass_[1].process<false>(r, kBlock);
         }
-        if (highAt_ > -108.0f || highMix_ > 0.0f)
+        if (shape > 0.5f)
         {
-            highPass_[0].set(std::min(std::min(0.25f * semitonesToRatio(highAt_), 0.499f) * rate, 0.49f), 1.0f);
-            filterInOut<true>(highPass_, l, r, highMix_, highAt_ > -108.0f ? 1.0f : 0.0f);
+            highPass_[0].set(std::min(high * rate, 0.49f), 1.0f);
+            highPass_[1].copy(highPass_[0]);
+            highPass_[0].process<true>(l, kBlock);
+            highPass_[1].process<true>(r, kBlock);
         }
     }
-}
-
-template <bool high> CIRRUS_NOINLINE void Engine::filterInOut(Svf (&filters)[2], float* l, float* r, float& mix, float target)
-{
-    const float from = mix;
-    mix += clampf(target - mix, -0.25f, 0.25f);
-    if (from >= 1.0f && mix >= 1.0f)
-    {
-        Svf::process<high>(filters, l, r, kBlock);
-        return;
-    }
-    alignas(16) float x[2][kBlock];
-    std::memcpy(x[0], l, sizeof x[0]);
-    std::memcpy(x[1], r, sizeof x[1]);
-    Svf::process<high>(filters, x[0], x[1], kBlock);
-    crossBlocks(l, x[0], from, mix);
-    crossBlocks(r, x[1], from, mix);
-    if (mix <= 0.0f)
-        for (Svf& f : filters)
-            f.reset();
 }
 
 void Engine::block()
@@ -914,7 +785,6 @@ void Engine::block()
         inputPeak = peakOfBlock(in_[0], in_[1]);
     }
     quietIn_ = inputPeak > 1e-5f ? 0 : std::min(quietIn_ + 1, 1 << 24);
-    listening_ = wavesOn_ ? ! voice_.silent() : static_cast<float>(quietIn_) * blockSeconds_ < kStillListens;
     unheard_ = inputPeak > kHeardInput ? 0 : std::min(unheard_ + 1, 1 << 24);
 
     // --- modulation ---
@@ -945,46 +815,16 @@ void Engine::block()
     const float densityMod = c.toDensity * modValue_;
 
     // --- source ---
-    // A source that sounds fades out before the other one comes in.
-    const float sourceFrom = sourceLevel_;
-    if (playsWaves() != wavesOn_)
+    const bool waves = playsWaves();
+    if (waves != wavesOn_)
     {
-        const bool silent = first_ || (wavesOn_ ? voice_.silent() : quietIn_ > 4);
-        if (silent || sourceLevel_ <= 0.0f)
-        {
-            wavesOn_ = ! wavesOn_;
-            voice_.reset();
-            noteLevel_ = waveLevel();
-            hushed_ = hushed_ && (wavesOn_ || frozen_); // a live input needs no key to be heard again
-            grains_.fadeAll({&tape_, frozen_, back_[0], back_[1]}, 0, 4 * kBlock);
-            sourceLevel_ = first_ ? 1.0f : 0.25f;
-        }
-        else
-            sourceLevel_ = std::max(sourceLevel_ - 0.25f, 0.0f);
+        wavesOn_ = waves;
+        voice_.reset();
+        grains_.fadeAll({&tape_, frozen_, back_[0], back_[1]}, 0, 4 * kBlock);
     }
-    else
-        sourceLevel_ = std::min(sourceLevel_ + 0.25f, 1.0f);
-    const bool deaf = deaf_;
-    if (deaf)
-        sourceLevel_ = 0.0f;
-    deaf_ = false;
-    const bool waves = wavesOn_;
     const bool synth = waves && mode_ == kGrain;
     alignas(16) float l[kBlock + kPad], r[kBlock + kPad];
     inputBlock(waves, l, r);
-    if (sourceFrom < 1.0f || sourceLevel_ < 1.0f)
-    {
-        const float start = std::min(sourceFrom, sourceLevel_ > sourceFrom ? sourceLevel_ - 0.25f : 1.0f);
-        const float slope = (sourceLevel_ - start) * (1.0f / kBlock);
-        F4 g = ramp4(start + slope, slope);
-        const F4 dg = splat(4.0f * slope);
-        for (int k = 0; k < kBlock; k += 4)
-        {
-            store(l + k, load(l + k) * g);
-            store(r + k, load(r + k) * g);
-            g = g + dg;
-        }
-    }
     alignas(16) float voice[kBlock];
     if (synth)
         std::memcpy(voice, l, sizeof voice);
@@ -1009,7 +849,6 @@ void Engine::block()
     }
 
     // --- feedback, then onto the tape ---
-    const Ramp::Line fed = feedback_.to(second ? feedback : feedback * (1.0f - freezeLevel_));
     if (! synth)
     {
         const bool rough = c.character != kClean;
@@ -1017,42 +856,48 @@ void Engine::block()
         {
             if (rough)
             {
-                lowPasses(back_[0], back_[1], darkL_, darkR_, darkening_[c.character]);
+                const float k = darkening_[c.character];
+                float a = darkL_, b = darkR_;
+                for (int i = 0; i < kBlock; ++i)
+                {
+                    a += k * (back_[0][i] - a);
+                    b += k * (back_[1][i] - b);
+                    back_[0][i] = a;
+                    back_[1][i] = b;
+                }
+                darkL_ = a + 1e-18f - 1e-18f;
+                darkR_ = b + 1e-18f - 1e-18f;
             }
-            Svf::process<true>(dcBlock_, back_[0], back_[1], kBlock);
+            for (int s = 0; s < 2; ++s)
+                dcBlock_[s].process<true>(back_[s], kBlock);
             if (! frozen_)
             {
                 if (rough)
-                    feedbackSoft(l, r, fed);
+                    feedbackSoft(l, r, feedback);
                 else
-                    feedbackLimit(l, r, fed);
+                    feedbackLimit(l, r, feedback);
             }
         }
         else
         {
-            if (feedback_.now > 0.0f || fed.from > 0.0f)
+            const float g = feedback * (1.0f - freezeLevel_);
+            if (g > 0.0f)
             {
                 feedbackFilter_[0].set((20.0f + 100.0f * feedback * feedback) / sampleRate_, 1.0f);
-                Svf::process<true>(feedbackFilter_, back_[0], back_[1], kBlock);
-                const F4 dg = splat(4.0f * fed.step), louder = splat(1.4f);
+                feedbackFilter_[1].copy(feedbackFilter_[0]);
+                const F4 g1 = splat(g), g2 = splat(g * 1.4f);
                 float* const x[2] = {l, r};
                 for (int s = 0; s < 2; ++s)
                 {
-                    F4 g = ramp4(fed.at(1), fed.step);
+                    feedbackFilter_[s].process<true>(back_[s], kBlock);
                     for (int k = 0; k < kBlock; k += 4)
                     {
                         const F4 v = load(x[s] + k);
-                        store(x[s] + k, v + (soft4(v + load(back_[s] + k) * (g * louder)) - v) * g);
-                        g = g + dg;
+                        store(x[s] + k, v + (soft4(v + load(back_[s] + k) * g2) - v) * g1);
                     }
                 }
             }
         }
-    }
-    if (hushed_ && ! frozen_)
-    {
-        tape_.forget(); // the silence after a choke is not kept, or the next note would have to wait until it has gone by
-        opened_ = 1.0f; // and that note keeps its attack
     }
     record(l, r);
 
@@ -1092,17 +937,6 @@ void Engine::block()
     const GrainPool::Context context = {&tape_, frozen_, bl, br};
     const float fmAmount = clamp01(20.0f * (std::fabs(now_.density - 0.5f) - 0.225f));
     const float linearFm = (1.0f - fmAmount) * densityMod, expoFm = fmAmount * densityMod;
-    const auto evenOut = [&](float gain) {
-        const Ramp::Line even = cloud_.to(gain);
-        F4 g = ramp4(even.at(1), even.step);
-        const F4 dg = splat(4.0f * even.step);
-        for (int k = 0; k < kBlock; k += 4)
-        {
-            store(bl + k, load(bl + k) * g);
-            store(br + k, load(br + k) * g);
-            g = g + dg;
-        }
-    };
     if (second && ! delaying)
     {
         generator_.render(static_cast<TriggerSource>(c.trigger), seeds, now_.density, linearFm, expoFm, random_, starts);
@@ -1132,8 +966,7 @@ void Engine::block()
             }
         grains_.pass(kBlock - last);
         grains_.play(context);
-        grains_.endBlock(false);
-        evenOut(grains_.evenGain());
+        grains_.endBlock();
     }
     else if (delaying)
     {
@@ -1163,8 +996,13 @@ void Engine::block()
                 grains_.cloud(context, {time, size, pitch, overlap, shape < 0.75f ? shape * 1.3333f : 1.0f, now_.spread, regular,
                                         first >= 0, std::max(first, 0), semitones, levels, held}, random_, starts);
             grains_.play(context);
-            grains_.endBlock(true);
-            evenOut(grains_.cloudGain());
+            grains_.endBlock();
+            const F4 g = splat(grains_.cloudGain());
+            for (int k = 0; k < kBlock; k += 4)
+            {
+                store(bl + k, load(bl + k) * g);
+                store(br + k, load(br + k) * g);
+            }
         }
         else if (mode_ == kStretch)
         {
@@ -1187,7 +1025,7 @@ void Engine::block()
             // Frozen from the first moment there would be nothing to hear, so it listens for two windows first.
             texturesFilled_ = std::min(texturesFilled_ + 1, 1 << 16);
             const bool still = frozen_ && texturesFilled_ > 2 * Spectral::kSize / kBlock;
-            spectral_.process(l, r, {time, size, pitch + lastNote, density, shape, still, glitch, layout_.stereo}, bl, br);
+            spectral_.process(l, r, {time, size, pitch + lastNote, density, shape, still, glitch, layout_.stereo}, random_, bl, br);
             if (first >= 0)
                 starts.add(first, 0.0f, 1.0f);
         }
@@ -1202,7 +1040,6 @@ void Engine::block()
     const Ramp::Line w = wet_.to(wetTarget);
     float* const ol = out_[0];
     float* const orr = out_[1];
-    ending_.keep(ol, orr);
     {
         F4 g = ramp4(w.at(1), w.step);
         const F4 dg = splat(4.0f * w.step);
@@ -1213,52 +1050,40 @@ void Engine::block()
             g = g + dg;
         }
     }
-    const Ramp::Line spoken = voiceLevel_.to(synth ? 0.5f * v.heard * duck_ : 0.0f);
     if (synth)
     {
-        F4 g = ramp4(spoken.at(1), spoken.step);
-        const F4 dg = splat(4.0f * spoken.step);
+        const F4 g = splat(0.5f * v.heard * duck_);
         for (int k = 0; k < kBlock; k += 4)
         {
             const F4 x = load(voice + k) * g;
             store(ol + k, load(ol + k) + x);
             store(orr + k, load(orr + k) + x);
-            g = g + dg;
         }
     }
     machine_.process(ol, orr, c.character == kWornTape ? 1.0f : 0.0f, random_);
-    wetLimiter_.process(ol, orr);
+    wetLimiter_.process(ol, orr, kBlock);
     if (peakOfBlock(ol, orr) > 1.0f)
         bendPeaks(ol, orr);
 
     // --- reverb: of everything that is heard, the dry sound included ---
-    const Ramp::Line heard = heard_.to(waves || deaf ? 0.0f : v.heard), direct = direct_.to(v.direct);
     if (v.send > 0.0f || ! reverb_.sleeping())
     {
         alignas(16) float xl[kBlock], xr[kBlock], el[kBlock], er[kBlock];
-        F4 d = ramp4(heard.at(1), heard.step), g = ramp4(direct.at(1), direct.step);
-        const F4 dd = splat(4.0f * heard.step), dg = splat(4.0f * direct.step);
+        const F4 d = splat(waves ? 0.0f : v.heard);
         for (int k = 0; k < kBlock; k += 4)
         {
             store(xl + k, load(ol + k) + load(in_[0] + k) * d);
             store(xr + k, load(orr + k) + load(in_[1] + k) * d);
-            d = d + dd;
         }
         const float gain = 0.2f * (1.0f - 0.333f * v.time);
         const float s1 = v.send * (2.0f - v.send);
         reverb_.process(xl, xr, s1 * (2.0f - s1) * gain, v.time, v.tone, el, er);
-        const Ramp::Line back = room_.to(0.4f / gain);
-        F4 e = ramp4(back.at(1), back.step);
-        const F4 de = splat(4.0f * back.step);
+        const F4 back = splat(0.4f / gain), g = splat(v.direct);
         for (int k = 0; k < kBlock; k += 4)
         {
-            store(ol + k, load(ol + k) * g + load(el + k) * e);
-            store(orr + k, load(orr + k) * g + load(er + k) * e);
-            g = g + dg;
-            e = e + de;
+            store(ol + k, load(ol + k) * g + load(el + k) * back);
+            store(orr + k, load(orr + k) * g + load(er + k) * back);
         }
-        if (peakOfBlock(ol, orr) > 1.0f)
-            bendPeaks(ol, orr); // low sounds build up in the reverb
     }
     dryLine_ = dry_.to(v.dry);
 
@@ -1283,16 +1108,12 @@ void Engine::block()
         }
         pulseGap_ = std::min(pulseGap_, 1 << 24);
     }
-    if (ending_.sounds())
-        ending_.process(ol, orr, kBlock, false);
 
     const float outputPeak = peakOfBlock(ol, orr);
-    // With MIX all the way down, echoes still go round and may be turned up again.
-    quietOut_ = outputPeak > 1e-5f || anyHand || peakOfBlock(bl, br) > 1e-5f ? 0 : std::min(quietOut_ + 1, 1 << 24);
+    quietOut_ = outputPeak > 1e-5f || anyHand ? 0 : std::min(quietOut_ + 1, 1 << 24);
     if (starts.count > 0)
         view_.starts.fetch_add(static_cast<uint32_t>(starts.count), std::memory_order_relaxed);
     publish(false);
-    // The picture takes 16 blocks, a part in each, and only while somebody looks.
     if (watched || showed_)
     {
         show(showPart_, watched);
@@ -1310,7 +1131,7 @@ void Engine::block()
 
 // ---------------------------------------------------------------- rest
 
-bool Engine::nothingLeft() const
+bool Engine::resting() const
 {
     if (frozen_ || quietOut_ == 0 || standbyState_.load(std::memory_order_relaxed) != kFreeBuffer)
         return false;
@@ -1420,22 +1241,7 @@ namespace
 // The seven textures of each side and how fast their partials turn, one after the other.
 constexpr size_t kTextureBytes = 2 * (static_cast<size_t>(Spectral::kTextures) * Spectral::kHalf * sizeof(float) + Spectral::kHalf * sizeof(uint16_t));
 
-// Copies words one by one. The spectrum that sounds goes on changing while it is read, also for the last frame after
-// FREEZE: then some partials are one frame older than others, which nobody hears, and Engine::recording() moves, so what is
-// kept is read again. Hence no complaint from the thread sanitizer.
-__attribute__((no_sanitize("thread"), noinline)) void copyWords(uint8_t* to, const void* from, size_t bytes)
-{
-    const auto* const words = static_cast<const uint32_t*>(from);
-    for (size_t i = 0; i < bytes / sizeof(uint32_t); ++i)
-    {
-        const uint32_t w = __atomic_load_n(words + i, __ATOMIC_RELAXED);
-        std::memcpy(to + i * sizeof w, &w, sizeof w);
-    }
-}
-
-constexpr uint32_t kNoneBlank[2] = {0, 0};
-
-void packTextures(Recording& to, const float* const textures[2], const uint16_t* const turns[2], const uint32_t blank[2])
+void packTextures(Recording& to, const float* const textures[2], const uint16_t* const turns[2])
 {
     const size_t levels = static_cast<size_t>(Spectral::textureFloats()) * sizeof(float);
     const size_t steps = Spectral::kHalf * sizeof(uint16_t);
@@ -1443,19 +1249,13 @@ void packTextures(Recording& to, const float* const textures[2], const uint16_t*
     uint8_t* p = to.textures.data();
     for (int i = 0; i < 2; ++i)
     {
-        copyWords(p, textures[i], levels);
-        for (int t = 0; t < Spectral::kTextures; ++t)
-            if (blank[i] >> t & 1)
-                std::memset(p + static_cast<size_t>(t) * levels / Spectral::kTextures, 0, levels / Spectral::kTextures);
-        copyWords(p + levels, turns[i], steps);
-        if (blank[i] == Spectral::kAllBlank)
-            std::memset(p + levels, 0, steps);
+        std::memcpy(p, textures[i], levels);
+        std::memcpy(p + levels, turns[i], steps);
         p += levels + steps;
     }
 }
 
-// A recording made at another sample rate, played at this one: the spline is read at the new places, and the weights of
-// a spline through what was read are kept.
+// A recording made at another sample rate, played at this one (Hermite interpolation).
 std::vector<int16_t> resampled(const Recording& from, float rate, int* frames)
 {
     const int channels = from.stereo ? 2 : 1;
@@ -1463,36 +1263,19 @@ std::vector<int16_t> resampled(const Recording& from, float rate, int* frames)
     const int have = std::min(from.frames, static_cast<int>(from.audio.size()) / channels);
     const int n = static_cast<int>(have / step);
     std::vector<int16_t> out(static_cast<size_t>(n) * static_cast<size_t>(channels));
-    std::vector<float> sound(static_cast<size_t>(n) + 8);
     for (int c = 0; c < channels; ++c)
-    {
         for (int i = 0; i < n; ++i)
         {
             const double at = i * step;
             const int k = static_cast<int>(at);
             const auto x = static_cast<float>(at - k);
-            auto word = [&](int j) {
+            auto s = [&](int j) {
                 return static_cast<float>(from.audio[static_cast<size_t>(std::min(std::max(k + j, 0), have - 1) * channels + c)]);
             };
-            const float y = 1.0f - x;
-            sound[static_cast<size_t>(i) + 4] = (y * y * y * word(-1) + (4.0f + 3.0f * x * x * (x - 2.0f)) * word(0)
-                                                 + (4.0f + 3.0f * y * y * (y - 2.0f)) * word(1) + x * x * x * word(2))
-                                                * (1.0f / 6.0f);
+            const float m = 0.5f * (s(1) - s(-1)), v = s(0) - s(1), w = m + v, a = w + v + 0.5f * (s(2) - s(0));
+            const float y = ((a * x - (w + a)) * x + m) * x + s(0);
+            out[static_cast<size_t>(i * channels + c)] = static_cast<int16_t>(std::min(std::max(y, -32768.0f), 32767.0f));
         }
-        for (size_t i = 0; i < 4 && n > 0; ++i)
-        {
-            sound[i] = sound[4];
-            sound[static_cast<size_t>(n) + 4 + i] = sound[static_cast<size_t>(n) + 3];
-        }
-        for (int i = 0; i < n; ++i)
-        {
-            const float* const s = &sound[static_cast<size_t>(i) + 4];
-            float y = s[0] * kSplineWeight[0];
-            for (int k = 1; k < 5; ++k)
-                y += (s[-k] + s[k]) * kSplineWeight[k];
-            out[static_cast<size_t>(i * channels + c)] = static_cast<int16_t>(std::lround(std::min(std::max(y, -32768.0f), 32767.0f)));
-        }
-    }
     *frames = n;
     return out;
 }
@@ -1529,7 +1312,7 @@ bool Engine::capture(Recording& to) const
         to.frames = standby_.recorded;
         to.audio.assign(pendingData_, pendingData_ + static_cast<size_t>(standby_.recorded) * (l.stereo ? 2 : 1));
         if (standby_.textures)
-            packTextures(to, pendingTextures_, pendingTurns_, kNoneBlank);
+            packTextures(to, pendingTextures_, pendingTurns_);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (generation_.load(std::memory_order_relaxed) == waiting)
             return true;
@@ -1555,8 +1338,7 @@ bool Engine::capture(Recording& to) const
         {
             const float* const textures[2] = {spectral_.textures(0), spectral_.textures(1)};
             const uint16_t* const turns[2] = {spectral_.turns(0), spectral_.turns(1)};
-            const uint32_t blank[2] = {spectral_.blank(0), spectral_.blank(1)}; // read before the textures
-            packTextures(to, textures, turns, blank);
+            packTextures(to, textures, turns);
         }
         {
             const int channels = to.stereo ? 2 : 1;
@@ -1668,7 +1450,7 @@ bool Engine::recall(const Recording& from)
                     static_cast<size_t>(frames) * static_cast<size_t>(channels) * sizeof(int16_t));
         std::memcpy(spare_.data + spare_.words, spare_.data, sizeof(int16_t) * static_cast<size_t>(Tape::kGuard * channels));
         spare_.recorded = frames;
-        spare_.rebuild();
+        spare_.head = frames >= capacity ? 0 : frames;
         standby_.recorded = frames;
         pendingData_ = spare_.data;
         // The picture of the new recording
@@ -1682,7 +1464,7 @@ bool Engine::recall(const Recording& from)
                 if (f < frames)
                     peak = std::max(peak, std::abs(static_cast<int>(spare_.data[f * channels])));
             }
-            standby_.loudness[i] = static_cast<uint8_t>(std::min(peak >> 6, 255));
+            standby_.loudness[i] = static_cast<uint8_t>(std::min(peak >> 7, 255));
         }
     }
     standbyState_.store(kReady, std::memory_order_release);

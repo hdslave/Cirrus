@@ -46,24 +46,6 @@ CIRRUS_INLINE void storeInterleaved(float* p, F4 a, F4 b, F4 c, F4 d)
     float32x4x4_t t = {{a.v, b.v, c.v, d.v}};
     vst4q_f32(p, t);
 }
-// Eight floats taken apart into every other one.
-CIRRUS_INLINE void split(const float* p, float* even, float* odd)
-{
-    const float32x4x2_t t = vld2q_f32(p);
-    vst1q_f32(even, t.val[0]);
-    vst1q_f32(odd, t.val[1]);
-}
-// Reads between neighbours at four places: x[i] + (x[i + 1] - x[i]) * f for the places i + f, which are not negative.
-CIRRUS_INLINE F4 between(const float* x, F4 at)
-{
-    const int32x4_t whole = vcvtq_s32_f32(at.v);
-    int32_t i[4];
-    vst1q_s32(i, whole);
-    const float32x4_t f = vsubq_f32(at.v, vcvtq_f32_s32(whole));
-    const float32x4x2_t t =
-        vuzpq_f32(vcombine_f32(vld1_f32(x + i[0]), vld1_f32(x + i[1])), vcombine_f32(vld1_f32(x + i[2]), vld1_f32(x + i[3])));
-    return {vaddq_f32(t.val[0], vmulq_f32(vsubq_f32(t.val[1], t.val[0]), f))};
-}
 CIRRUS_INLINE float peakOf(F4 a)
 {
     float32x2_t m = vmax_f32(vget_low_f32(a.v), vget_high_f32(a.v));
@@ -106,93 +88,12 @@ CIRRUS_INLINE void storeInterleaved(float* p, F4 a, F4 b, F4 c, F4 d)
         p[4 * k + 3] = d.v[k];
     }
 }
-CIRRUS_INLINE void split(const float* p, float* even, float* odd)
-{
-    for (int i = 0; i < 4; ++i)
-    {
-        even[i] = p[2 * i];
-        odd[i] = p[2 * i + 1];
-    }
-}
-CIRRUS_INLINE F4 between(const float* x, F4 at)
-{
-    F4 r;
-    for (int k = 0; k < 4; ++k)
-    {
-        const int i = static_cast<int>(at.v[k]);
-        r.v[k] = x[i] + (x[i + 1] - x[i]) * (at.v[k] - static_cast<float>(i));
-    }
-    return r;
-}
 CIRRUS_INLINE float peakOf(F4 a)
 {
     float m = a.v[0];
     for (int i = 1; i < 4; ++i)
         m = a.v[i] > m ? a.v[i] : m;
     return m;
-}
-#endif
-
-// Two sounds at once, one frame after the other: for filters, where each frame needs the one before. `step` takes the two
-// sounds' next frames and returns what they become. n is a multiple of 4.
-struct F2
-{
-#if CIRRUS_NEON
-    float32x2_t v;
-#else
-    float v[2];
-#endif
-};
-#if CIRRUS_NEON
-CIRRUS_INLINE F2 both(float a, float b)
-{
-    const float x[2] = {a, b};
-    return {vld1_f32(x)};
-}
-CIRRUS_INLINE void apart(F2 x, float& a, float& b)
-{
-    a = vget_lane_f32(x.v, 0);
-    b = vget_lane_f32(x.v, 1);
-}
-CIRRUS_INLINE F2 both(float x) { return {vdup_n_f32(x)}; }
-CIRRUS_INLINE void store(float* p, F2 a) { vst1_lane_f32(p, a.v, 0); } // the first of them
-CIRRUS_INLINE F2 vmax(F2 a, F2 b) { return {vmax_f32(a.v, b.v)}; }
-CIRRUS_INLINE F2 operator+(F2 a, F2 b) { return {vadd_f32(a.v, b.v)}; }
-CIRRUS_INLINE F2 operator-(F2 a, F2 b) { return {vsub_f32(a.v, b.v)}; }
-CIRRUS_INLINE F2 operator*(F2 a, F2 b) { return {vmul_f32(a.v, b.v)}; }
-template <class Step> CIRRUS_INLINE void inPairs(float* l, float* r, int n, Step step)
-{
-    for (int k = 0; k < n; k += 4)
-    {
-        float32x4x2_t t = vzipq_f32(vld1q_f32(l + k), vld1q_f32(r + k));
-        const F2 a = step(F2{vget_low_f32(t.val[0])}), b = step(F2{vget_high_f32(t.val[0])});
-        const F2 c = step(F2{vget_low_f32(t.val[1])}), d = step(F2{vget_high_f32(t.val[1])});
-        t = vuzpq_f32(vcombine_f32(a.v, b.v), vcombine_f32(c.v, d.v));
-        vst1q_f32(l + k, t.val[0]);
-        vst1q_f32(r + k, t.val[1]);
-    }
-}
-#else
-CIRRUS_INLINE F2 both(float a, float b) { return {{a, b}}; }
-CIRRUS_INLINE void apart(F2 x, float& a, float& b)
-{
-    a = x.v[0];
-    b = x.v[1];
-}
-CIRRUS_INLINE F2 both(float x) { return {{x, x}}; }
-CIRRUS_INLINE void store(float* p, F2 a) { *p = a.v[0]; } // the first of them
-CIRRUS_INLINE F2 vmax(F2 a, F2 b) { return {{a.v[0] > b.v[0] ? a.v[0] : b.v[0], a.v[1] > b.v[1] ? a.v[1] : b.v[1]}}; }
-CIRRUS_INLINE F2 operator+(F2 a, F2 b) { return {{a.v[0] + b.v[0], a.v[1] + b.v[1]}}; }
-CIRRUS_INLINE F2 operator-(F2 a, F2 b) { return {{a.v[0] - b.v[0], a.v[1] - b.v[1]}}; }
-CIRRUS_INLINE F2 operator*(F2 a, F2 b) { return {{a.v[0] * b.v[0], a.v[1] * b.v[1]}}; }
-template <class Step> CIRRUS_INLINE void inPairs(float* l, float* r, int n, Step step)
-{
-    for (int k = 0; k < n; ++k)
-    {
-        const F2 x = step(both(l[k], r[k]));
-        l[k] = x.v[0];
-        r[k] = x.v[1];
-    }
 }
 #endif
 

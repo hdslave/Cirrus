@@ -15,9 +15,7 @@ void Looper::init(float sampleRate)
 
 void Looper::reset()
 {
-    now_ = Voice();
-    for (Voice& v : tail_)
-        v = Voice();
+    now_ = tail_ = Voice();
     delay_ = phase_ = duration_ = point_ = 0.0;
     tap_ = sinceTap_ = 0;
     synced_ = frozen_ = false;
@@ -26,15 +24,11 @@ void Looper::reset()
 
 void Looper::leave(float fade)
 {
-    if (now_.level <= 0.0f)
-        return;
-    // Seeds close to each other or to the seam leave more than one behind.
-    Voice* v = tail_;
-    for (Voice& other : tail_)
-        if (other.level < v->level)
-            v = &other;
-    *v = now_;
-    v->slope = -now_.level / fade;
+    if (now_.level > 0.0f)
+    {
+        tail_ = now_;
+        tail_.slope = -now_.level / fade;
+    }
 }
 
 void Looper::playVoice(const Tape& tape, Voice& v, int at, int frames, float* l, float* r)
@@ -63,7 +57,7 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
                     float* l, float* r, Triggers& starts)
 {
     starts.count = 0;
-    const int longest = std::max(tape.recorded - 2 * kBlock - 16 - static_cast<int>(fade_), 256);
+    const int longest = std::max(tape.recorded - 2 * kBlock - 16, 256);
     const int apart = clocked ? 32 * tape.capacity() : tape.capacity(); // no taps for longer than this: not in time any more
     int start = -1;
     for (int k = 0; k < kBlock; ++k)
@@ -89,7 +83,7 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
     {
         const int whole = tape.capacity() - 2 * kBlock - 16;
         const double wanted = synced_ ? std::min(tap_, whole) : static_cast<double>(position) * whole;
-        const double least = kBlock + 4 + Tape::kLag;
+        const double least = kBlock + 8;
         const double from = fresh_ ? wanted : delay_;
         const double to = from + (wanted - from) * static_cast<double>(slew_);
         const double a = std::max(from, least), b = std::max(to, least);
@@ -104,8 +98,7 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
         placeOf(tape, 0, a, now_.position, now_.phase);
         now_.step = static_cast<int32_t>((1.0 - (b - a) * (1.0 / kBlock)) * 65536.0);
         playVoice(tape, now_, 0, kBlock, l, r);
-        for (Voice& v : tail_)
-            playVoice(tape, v, 0, kBlock, l, r);
+        playVoice(tape, tail_, 0, kBlock, l, r);
         delay_ = to;
         phase_ = 0.0;
         duration_ = 0.0;
@@ -114,13 +107,12 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
     }
 
     // Where the next round of the loop will be.
-    // The seam of a round fades out past the round's end, which must not reach the record head: the oldest sound is there.
-    const double least = static_cast<double>(fade_) + 4 + Tape::kLag;
+    const double least = 8.0;
     double duration = (0.01 + 0.99 * static_cast<double>(size * size * size)) * longest;
     if (synced_)
         duration = std::min(tap_, longest);
     duration = std::max(duration, 64.0);
-    double point = static_cast<double>(position) * longest * (15.0 / 16.0) + least;
+    double point = static_cast<double>(position) * longest * (15.0 / 16.0) + static_cast<double>(fade_);
     if (point + duration >= longest)
         point = std::max(longest - duration, least);
     const double step = synced_ ? 1.0 : static_cast<double>(ratio);
@@ -130,7 +122,7 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
     {
         if (phase_ >= duration_ || at == start || ! frozen_)
         {
-            const float fade = std::min(fade_, static_cast<float>(0.4 * duration)) / static_cast<float>(std::max(step, 1.0));
+            const float fade = std::min(fade_, static_cast<float>(0.4 * duration / step));
             leave(fade);
             const double late = (frozen_ && at != start) ? phase_ - duration_ : 0.0;
             phase_ = std::min(std::max(late, 0.0), step);
@@ -145,15 +137,14 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
                 starts.add(at, 0.0f, 1.0f);
             frozen_ = true;
         }
-        now_.step = stepOf(static_cast<float>(step));
+        now_.step = static_cast<int32_t>(step * 65536.0);
         int n = kBlock - at;
         if (start > at)
             n = std::min(n, start - at);
         if (phase_ + step * n >= duration_)
             n = std::min(n, std::max(1, static_cast<int>((duration_ - phase_) / step + 0.999)));
         playVoice(tape, now_, at, n, l, r);
-        for (Voice& v : tail_)
-            playVoice(tape, v, at, n, l, r);
+        playVoice(tape, tail_, at, n, l, r);
         phase_ += step * n;
         at += n;
     }
@@ -199,8 +190,7 @@ void Stretcher::init(float sampleRate)
 
 void Stretcher::reset()
 {
-    window_[0] = window_[1] = window_[2] = Window();
-    window_[2].at = 2.0f;
+    window_[0] = window_[1] = Window();
     size_ = static_cast<int>(longest_ * 0.5f) & ~3;
     smooth_ = pitch_ = 0.0f;
     ratio_ = 1.0f;
@@ -232,7 +222,7 @@ void Stretcher::schedule(const Tape& tape, Window& w, bool frozen, int k)
     const int first = wrap(target_ + bestMatch());
     w.position = wrap(first - 1);
     w.phase = 0;
-    w.step = stepOf(ratio_);
+    w.step = static_cast<int32_t>(ratio_ * 65536.0f);
     w.at = 0.0f;
     w.slope = 2.0f * ratio_ / static_cast<float>(size_);
     w.renewed = false;
@@ -256,8 +246,7 @@ void Stretcher::schedule(const Tape& tape, Window& w, bool frozen, int k)
     // one is half over. What is compared begins half a window before both places, because more is not recorded yet.
     const int moving = frozen ? 0 : kBlock - k;
     source_ = first;
-    const int behind = moving + kBlock + 4 + static_cast<int>(limit * position_) + 2 * size_;
-    target_ = wrap(tape.head - behind);
+    target_ = wrap(tape.head - moving - kBlock - 4 - static_cast<int>(limit * position_) - 2 * size_);
     compared_ = wrap(target_ - half);
 
     const float stride = clampf(static_cast<float>(size_) / (2048.0f * scale_), 1.0f, 2.0f) * scale_;
@@ -266,7 +255,7 @@ void Stretcher::schedule(const Tape& tape, Window& w, bool frozen, int k)
     cursor_ = 0;
     best_ = 0;
     bestScore_ = 0;
-    if (bits_ < 32 || behind + half > tape.recorded) // nothing to compare, as just after the start
+    if (bits_ < 32)
     {
         stage_ = kIdle;
         return;
@@ -314,14 +303,11 @@ CIRRUS_NOINLINE uint32_t agreement(const uint32_t* a, const uint32_t* b, int wor
 }
 
 // The signs of n samples of the tape, `stride` apart, starting `from` strides after `start`. First sample in the top bit.
-// They come from the ring at half the rate: the waves have to fit, not the noise on them.
 CIRRUS_NOINLINE void signs(const Tape& tape, int start, int32_t stride, int from, int n, uint32_t* out)
 {
-    const int capacity = tape.capacity() >> 1;
-    const int16_t* const data = tape.ring(1);
-    stride >>= 1;
+    const int capacity = tape.capacity();
     int64_t offset = static_cast<int64_t>(from) * stride;
-    int at = ((start + Tape::lagOf(1)) >> 1) + static_cast<int>(offset >> 16);
+    int at = start + static_cast<int>(offset >> 16);
     while (at >= capacity)
         at -= capacity;
     uint32_t phase = static_cast<uint32_t>(offset & 0xffff);
@@ -330,7 +316,7 @@ CIRRUS_NOINLINE void signs(const Tape& tape, int start, int32_t stride, int from
     uint32_t bits = 0;
     for (int i = 0; i < n; ++i)
     {
-        const int s = tape.stereo ? data[2 * at] + data[2 * at + 1] : data[at];
+        const int s = tape.stereo ? tape.data[2 * at] + tape.data[2 * at + 1] : tape.data[at];
         bits = (bits << 1) | (s > 0 ? 1u : 0u);
         if ((i & 31) == 31)
             out[(from + i) >> 5] = bits;
@@ -443,13 +429,6 @@ void Stretcher::render(const Tape& tape, bool frozen, float position, float size
             if (window_[i].at >= 1.0f && ! window_[i].renewed)
             {
                 window_[i].renewed = true;
-                if (! window_[1 - i].done()) // the pitch has gone up since it began
-                {
-                    window_[2] = window_[1 - i];
-                    if (window_[2].at < 1.0f)
-                        window_[2].at = 2.0f - window_[2].at;
-                    window_[2].slope = std::max(window_[2].slope, 1.0f / 128.0f);
-                }
                 schedule(tape, window_[1 - i], frozen, std::min(at, kBlock - 1));
             }
     }

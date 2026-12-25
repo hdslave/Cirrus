@@ -21,11 +21,6 @@ CIRRUS_NOINLINE void polynomial(float* out, int n, float t, float dt, const floa
         x = x + step;
     }
 }
-
-constexpr float kRound = 256.0f; // frames
-
-// How loud grains together may get, against a single one: what is well above comes down to this.
-constexpr float kLoudest = 0.75f, kLoudestCloud = 1.0f;
 } // namespace
 
 void GrainEnvelope::set(float rise, float hold, float fall)
@@ -34,11 +29,7 @@ void GrainEnvelope::set(float rise, float hold, float fall)
     length[kHold] = hold;
     length[kFall] = fall;
     for (int i = 0; i < 3; ++i)
-    {
         step[i] = 1.0f / length[i];
-        // Short edges are round: the corners of a straight one tick under a low sound. That takes nothing from their speed.
-        bell[i] = std::max(smooth, clamp01(2.0f - length[i] * (1.0f / kRound)));
-    }
     stage = kRise;
     phase = 0.0f;
 }
@@ -57,7 +48,7 @@ int GrainEnvelope::render(float* out, int n)
             m = std::min(m, std::max(1, static_cast<int>((1.0f - phase) * length[stage] + 0.999f)));
             ends = phase + s * static_cast<float>(m) >= 0.99999f;
         }
-        const float q = bell[stage], p = 1.0f - q;
+        const float q = smooth, p = 1.0f - q;
         if (stage == kRise)
         {
             const float c[5] = {0.0f, p, 3.0f * q, -2.0f * q, 0.0f};
@@ -109,19 +100,20 @@ void GrainPool::reset()
         grains_[i] = Grain();
         order_[i] = static_cast<uint8_t>(i);
     }
-    live_ = 0;
     sinceStart_ = 1;
     nextNote_ = 0;
     sizeHint_ = 0.032f * sampleRate_;
     sinceCloud_ = 0.0f;
     cloudCount_ = 0.0f;
-    cloudGain_ = evenGain_ = 1.0f;
-    together_ = 0.0f;
+    cloudGain_ = cloudTarget_ = 1.0f;
 }
 
 int GrainPool::count() const
 {
-    return __builtin_popcountll(live_);
+    int n = 0;
+    for (const Grain& g : grains_)
+        n += g.active();
+    return n;
 }
 
 float GrainPool::place(const Tape& tape, int index) const
@@ -171,7 +163,9 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
     const float shortness = std::min(1.0f, 1.025f * (reverse ? third * (2.0f - third) : 1.0f - 1.5f * (sizePick - 0.3333333f)));
     float duration = semitonesToRatio(shortness * -108.0f) * longest_;
 
-    const int sounding = 1 + __builtin_popcountll(live_ & ((uint64_t{1} << kShaped) - 1));
+    int sounding = 1;
+    for (int i = 0; i < kShaped; ++i)
+        sounding += grains_[order_[i]].active();
     const float amplitude = 1.0f / std::sqrt(static_cast<float>(sounding));
     const float width = std::min(1.0f, s.time->randomness() + s.size->randomness() + s.shape->randomness()
                                            + s.pitch->randomness() + (1.0f - t.regularity) + s.spread);
@@ -191,10 +185,8 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
 
     Grain& g = grains_[order_[0]];
     playGrain(g, c, t.frame);
-    putAside(g);
     g.done = t.frame;
     g.wave = s.waves;
-    g.share = amplitude;
     g.steal = 1.0f;
     g.stealStep = 0.0f;
 
@@ -215,16 +207,15 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
         const float usable = std::max(most - 2.0f * (kSafety + 1), 0.0f);
         float delay = timePick * usable + (kSafety + 1);
         delay -= t.fraction * eaten;
-        // The longest runs from one end of what may be heard to the other. Right at the ends a grain is silent.
         if (eaten != 0.0f)
-            duration = std::min(duration, usable / std::fabs(eaten));
+            duration = std::min(duration, most / std::fabs(eaten));
         duration = std::max(duration, 1.0f);
         if (eaten > 0.0f)
             delay = std::max(delay, duration * eaten + kClosest);
         else if (eaten < 0.0f)
             delay = std::min(delay, most + duration * eaten);
         delay = std::max(delay, static_cast<float>(kClosest));
-        g.step = stepOf(speed);
+        g.step = static_cast<int32_t>(speed * 65536.0f);
         placeOf(tape, c.frozen ? 0 : t.frame, delay, g.position, g.fraction);
         pan(g, tape.stereo, side, loud);
     }
@@ -243,31 +234,14 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
                    std::max(duration * fall, minFall_));
     g.envelope.phase = std::min(t.fraction * g.envelope.step[0], 0.99f);
     g.remaining = static_cast<int>(duration);
-    settle(g);
 
     sortAfterStart(c, t.frame, s.single);
-}
-
-// A start that comes sooner than the last one did finds the grain it replaces still sounding. That one ends within 3 ms in
-// one of the places the shaped grains do not use.
-void GrainPool::putAside(const Grain& g)
-{
-    constexpr int kFade = 32;
-    const uint64_t free = ~live_ & (((uint64_t{1} << kMost) - 1) & ~((uint64_t{1} << kShaped) - 1));
-    if (! g.active() || g.envelope.last * g.steal < 1e-4f || free == 0)
-        return;
-    Grain& aside = grains_[__builtin_ctzll(free)];
-    aside = g;
-    aside.stealStep = std::max(aside.stealStep, aside.steal * (1.0f / kFade));
-    aside.remaining = kFade;
-    settle(aside);
 }
 
 // Lines the grains up so that the next one to be replaced is nearly over by the time it is needed.
 void GrainPool::sortAfterStart(const Context& c, int at, bool single)
 {
-    constexpr int kSoftest = 24; // a grain that has not ended when the next hit takes its place goes on aside
-    const int interval = std::max(sinceStart_, kSoftest);
+    const int interval = sinceStart_;
     auto grain = [&](int i) -> Grain& { return grains_[order_[i]]; };
     if (single)
     {
@@ -308,7 +282,6 @@ void GrainPool::fadeOut(Grain& g, const Context& c, int at, int frames)
     if (! g.active() || g.remaining - std::max(at - g.done, 0) <= frames)
         return;
     playGrain(g, c, at);
-    settle(g);
     frames = std::max(frames, 1);
     g.stealStep = 1.0f / static_cast<float>(frames);
     g.remaining = static_cast<int>(g.steal * static_cast<float>(frames));
@@ -316,7 +289,8 @@ void GrainPool::fadeOut(Grain& g, const Context& c, int at, int frames)
 
 void GrainPool::fadeAll(const Context& c, int at, int frames)
 {
-    each([&](Grain& g) { fadeOut(g, c, at, frames); });
+    for (Grain& g : grains_)
+        fadeOut(g, c, at, frames);
 }
 
 void GrainPool::cloud(const Context& c, const Cloud& s, Random& random, Triggers& starts)
@@ -330,21 +304,21 @@ void GrainPool::cloud(const Context& c, const Cloud& s, Random& random, Triggers
     if (! s.regular)
         sinceCloud_ = -1000.0f;
 
-    uint64_t free = ~live_ & ((uint64_t{1} << most) - 1);
-    const bool chances = chance > 0.0f;
-    const uint32_t lucky = chances ? static_cast<uint32_t>(std::min(chance, 1.0f) * 16777216.0f) : 0; // of 24 bits
+    int free[kMost], frees = 0;
+    for (int i = 0; i < most; ++i)
+        if (! grains_[i].active())
+            free[frees++] = i;
+
     for (int k = 0; k < kBlock; ++k)
     {
         sinceCloud_ += 1.0f;
         const bool now = s.start && k == s.startAt;
-        const bool byChance = chances && (random.word() >> 8) < lucky && target > cloudCount_;
-        if (! (now || byChance || sinceCloud_ >= space) || free == 0)
+        const bool byChance = chance > 0.0f && random.unit() < chance && target > cloudCount_;
+        if (! (now || byChance || sinceCloud_ >= space) || frees == 0)
             continue;
         sinceCloud_ = 0.0f;
         starts.add(k, 0.0f, s.regular ? 1.0f : 0.0f);
-        const int place = 63 - __builtin_clzll(free);
-        free &= ~(uint64_t{1} << place);
-        Grain& g = grains_[place];
+        Grain& g = grains_[free[--frees]];
 
         float semitones = s.pitch, loud = 1.0f;
         if (s.noteCount > 0)
@@ -363,7 +337,7 @@ void GrainPool::cloud(const Context& c, const Cloud& s, Random& random, Triggers
 
         g = Grain();
         g.done = k;
-        g.step = stepOf(ratio);
+        g.step = static_cast<int32_t>(ratio * 65536.0f);
         placeOf(tape, c.frozen ? 0 : k, s.position * available + size * ratio + kClosest, g.position, g.fraction);
         const float side = 0.5f + s.spread * (random.unit() - 0.5f);
         if (tape.stereo)
@@ -388,11 +362,10 @@ void GrainPool::cloud(const Context& c, const Cloud& s, Random& random, Triggers
         }
         g.envelope.set(std::max(rise, 4.0f), std::max(hold, 1.0f), std::max(rise, 4.0f));
         g.remaining = static_cast<int>(size);
-        settle(g);
         sizeHint_ += 0.1f * (size - sizeHint_);
     }
 
-    const float sounding = static_cast<float>(most - __builtin_popcountll(free));
+    const float sounding = static_cast<float>(most - frees);
     cloudCount_ += (sounding - cloudCount_) * (sounding > cloudCount_ ? 0.812f : 0.1495f);
     float gain = cloudCount_ > 2.0f ? 1.0f / std::sqrt(cloudCount_ - 1.0f) : 1.0f;
     gain *= crossfade(1.0f, clampf(1.0f + 2.0f * s.window, 1.0f, 2.0f), s.density);
@@ -450,10 +423,9 @@ void GrainPool::playGrain(Grain& g, const Context& c, int until)
     else
     {
         const Tape& tape = *c.tape;
-        // How far the grain is behind the frame that sounds, now and at the end of this stretch. FREEZE stops the record head
-        // where the next block would begin: measured from there, the distance goes on without a jump when it comes and goes.
+        // How far the grain is behind the frame that sounds, now and at the end of this stretch.
         const int moving = c.frozen ? 0 : 1;
-        int behind = tape.head - 2 + Tape::kLag + (c.frozen ? kBlock : g.done) - g.position;
+        int behind = tape.head - 2 + moving * g.done - g.position;
         const int size = tape.capacity();
         if (behind < 0)
             behind += size;
@@ -493,19 +465,19 @@ void GrainPool::playGrain(Grain& g, const Context& c, int until)
 
 void GrainPool::play(const Context& c, int until)
 {
-    each([&](Grain& g) { playGrain(g, c, until); });
+    for (Grain& g : grains_)
+        playGrain(g, c, until);
 }
 
 void GrainPool::hold()
 {
-    each([](Grain& g) {
-        if (g.wave)
+    for (Grain& g : grains_)
+        if (g.wave && g.active())
         {
             g.stealStep = 0.0f;
             g.kept = g.remaining;
             g.remaining = kHeld;
         }
-    });
 }
 
 void GrainPool::release()
@@ -515,60 +487,10 @@ void GrainPool::release()
             g.remaining = g.kept;
 }
 
-// Grains that read the same place at the same moment are in step: they add up in full, and many of them would be far too
-// loud. Others add up like noise, with the root of their number. So the levels are summed by place, and the sums' squares
-// tell how loud the grains are together, however TIME, PITCH and FREEZE have spread them.
-void GrainPool::endBlock(bool cloud)
+void GrainPool::endBlock()
 {
-    constexpr int kPlaces = 128;
-    constexpr int kWide = 6;  // 64 frames, 1.5 ms, for each
-    constexpr int kRound = 7; // the tape goes around them again and again, each time 37 places on: neighbours by chance
-    constexpr int kPitches = 16;
-    alignas(16) float sums[kPlaces] = {};
-    float alone[kPitches] = {}, up[kPitches] = {}, along[kPitches] = {};
-    bool waves = false;
-    float loudest = 0.0f;
-    each([&](Grain& g) {
-        g.done = 0; // a silent grain gets its place in the block when it starts
-        const float level = g.share * g.envelope.last * g.steal;
-        loudest = std::max(loudest, level);
-        if (g.wave) // of one pitch: the sum of their arrows, but no less than chance makes of the overtones
-        {
-            waves = true;
-            uint32_t pitch;
-            std::memcpy(&pitch, &g.reader.frequency, sizeof pitch);
-            const int row = static_cast<int>(pitch * 2654435761u >> 28);
-            const auto sine = [](float turn) {
-                const float x = turn >= 0.5f ? turn - 1.0f : turn;
-                return 8.0f * x * (1.0f - 2.0f * std::fabs(x));
-            };
-            const float phase = g.reader.phase;
-            alone[row] += level * level;
-            up[row] += level * sine(phase);
-            along[row] += level * sine(phase >= 0.75f ? phase - 0.75f : phase + 0.25f);
-            return;
-        }
-        // Between two places it counts for both. In equal shares it would count for half, and the level would ripple over TIME.
-        const int first = (g.position >> kWide) + (g.position >> (kWide + kRound)) * 37;
-        const float over = static_cast<float>(g.position & ((1 << kWide) - 1)) * (1.0f / (1 << kWide)), under = 1.0f - over;
-        sums[first & (kPlaces - 1)] += level * under * (1.3f - 0.3f * under * under);
-        sums[(first + 1) & (kPlaces - 1)] += level * over * (1.3f - 0.3f * over * over);
-    });
-    F4 power = splat(0.0f);
-    for (int i = 0; i < kPlaces; i += 4)
-        power = power + load(sums + i) * load(sums + i);
-    alignas(16) float four[4];
-    store(four, power);
-    float all = four[0] + four[1] + four[2] + four[3];
-    if (waves)
-        for (int i = 0; i < kPitches; ++i)
-            all += std::max(alone[i], up[i] * up[i] + along[i] * along[i]);
-    all -= 0.75f * loudest * loudest; // a grain by itself keeps its attack
-    const float together = std::sqrt(std::max(all, 0.0f)) * (cloud ? cloudGain_ / kLoudestCloud : 1.0f / kLoudest);
-    // Quick enough to go with short grains: a cloud that starts must not burst, and one that falls out of step leaves no hole.
-    together_ += (together - together_) * (together > together_ ? 0.3f : 0.1f); // 2 ms, 7 ms
-    const float square = together_ * together_;
-    evenGain_ = 1.0f / std::sqrt(std::sqrt(1.0f + square * square));
+    for (Grain& g : grains_)
+        g.done = 0;
 }
 
 } // namespace cirrus

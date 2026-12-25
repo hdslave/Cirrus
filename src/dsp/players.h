@@ -33,7 +33,7 @@ private:
     void leave(float fade); // the voice that plays now fades out from here
     void playVoice(const Tape& tape, Voice& v, int at, int frames, float* l, float* r);
 
-    Voice now_, tail_[3];
+    Voice now_, tail_;
     double delay_ = 0.0, phase_ = 0.0, duration_ = 0.0, point_ = 0.0;
     int tap_ = 0, sinceTap_ = 0;
     float fade_ = 88.0f, slew_ = 0.0f;
@@ -65,7 +65,7 @@ private:
     void work(const Tape& tape, int budget);
     int bestMatch() const;
 
-    Window window_[3]; // two in turn, and what is left of one that had to go early
+    Window window_[2];
     float longest_ = 4096.0f, scale_ = 1.0f;
     int size_ = 2048;
     float position_ = 0.0f, pitch_ = 0.0f, smooth_ = 0.0f, sizeKnob_ = 0.5f, ratio_ = 1.0f;

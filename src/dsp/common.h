@@ -15,6 +15,7 @@ namespace cirrus
 {
 
 constexpr int kBlock = 32;           // the wet path always runs in blocks of this many frames
+constexpr int kLatency = kBlock - 1; // reads are moved this far towards the record head to make up for the block
 constexpr int kPad = 8;              // spare floats after a block, so the last group of four may run over
 
 inline float clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
@@ -87,52 +88,6 @@ struct Ramp
     }
 };
 
-inline float peakOfBlock(const float* l, const float* r)
-{
-    F4 m = splat(0.0f);
-    for (int k = 0; k < kBlock; k += 4)
-        m = vmax(m, vmax(vabs(load(l + k)), vabs(load(r + k))));
-    return peakOf(m);
-}
-
-// From x to y over one block, as far as `from` before it and `to` at its end. The result goes to x.
-CIRRUS_INLINE void crossBlocks(float* x, const float* y, float from, float to)
-{
-    const float slope = (to - from) * (1.0f / kBlock);
-    F4 m = ramp4(from + slope, slope);
-    const F4 dm = splat(4.0f * slope);
-    for (int k = 0; k < kBlock; k += 4)
-    {
-        const F4 a = load(x + k);
-        store(x + k, a + (load(y + k) - a) * m);
-        m = m + dm;
-    }
-}
-
-// The end of a sound that stops or goes on somewhere else: what was heard last, backwards, while it fades. That keeps its
-// pitch. A held level would thump under a bright sound, and a cut would click.
-class Ending
-{
-public:
-    static constexpr int kFrames = 4 * kBlock; // 3 ms
-    void reset() { *this = Ending(); }
-    // Every block that is heard.
-    void keep(const float* l, const float* r);
-    // The sound ends after n frames of this block, which is not kept yet.
-    void begin(const float* l, const float* r, int n);
-    bool sounds() const { return done_ < kFrames; }
-    // Adds the next frames of it. `over`: what is in l and r already comes up meanwhile.
-    void process(float* l, float* r, int frames, bool over);
-
-private:
-    alignas(16) float past_[2][kFrames] = {}, back_[2][kFrames + kPad] = {};
-    float bend_[2] = {}, bendStep_ = 1.0f;
-    int block_ = 0, done_ = kFrames;
-};
-
-// Numbers so small that they only cost time become 0.
-inline float withoutDust(float x) { return x + 1e-18f - 1e-18f; }
-
 // Topology-preserving state variable filter.
 struct Svf
 {
@@ -156,111 +111,56 @@ struct Svf
         r = o.r;
         h = o.h;
     }
-    // Both sides at once, with the first one's settings; n is a multiple of 4.
-    template <bool highPass> static void process(Svf (&f)[2], float* l, float* r, int n)
+    template <bool highPass> void process(float* x, int n)
     {
-        F2 a = both(f[0].s1, f[1].s1), b = both(f[0].s2, f[1].s2);
-        const F2 rg = both(f[0].r + f[0].g, f[0].r + f[0].g), g2 = both(f[0].g, f[0].g), h2 = both(f[0].h, f[0].h);
-        inPairs(l, r, n, [&](F2 x) __attribute__((always_inline)) {
-            const F2 hp = (x - rg * a - b) * h2, up = g2 * hp;
-            const F2 bp = up + a, through = g2 * bp;
-            a = up + bp;
-            const F2 lp = through + b;
-            b = through + lp;
-            return highPass ? hp : lp;
-        });
-        apart(a, f[0].s1, f[1].s1);
-        apart(b, f[0].s2, f[1].s2);
-        for (int c = 0; c < 2; ++c)
+        float a = s1, b = s2;
+        const float rg = r + g;
+        for (int i = 0; i < n; ++i)
         {
-            f[c].s1 = withoutDust(f[c].s1);
-            f[c].s2 = withoutDust(f[c].s2);
+            const float hp = (x[i] - rg * a - b) * h;
+            const float bp = g * hp + a;
+            a = g * hp + bp;
+            const float lp = g * bp + b;
+            b = g * bp + lp;
+            x[i] = highPass ? hp : lp;
         }
+        s1 = a + 1e-18f;
+        s2 = b + 1e-18f;
+        s1 -= 1e-18f;
+        s2 -= 1e-18f;
     }
 };
-
-// Two low-passes of one pole at once.
-inline void lowPasses(float* l, float* r, float& stateL, float& stateR, float coefficient)
-{
-    F2 s = both(stateL, stateR);
-    const F2 k = both(coefficient, coefficient);
-    inPairs(l, r, kBlock, [&](F2 x) __attribute__((always_inline)) { return s = s + k * (x - s); });
-    apart(s, stateL, stateR);
-    stateL = withoutDust(stateL);
-    stateR = withoutDust(stateR);
-}
 
 // Follows the peak at once and lets go slowly, so it only ever turns down what is too loud.
 struct Limiter
 {
-    float peak = 0.5f, smooth = 0.5f, held = 0.5f, ceiling = 0.9f;
-    float decay = 0.0f, holds = 0.0f, lets = 0.0f; // the last two for a whole block
-    void init(float sampleRate, float maxPeak)
+    float peak = 0.5f, smooth = 0.5f, decay = 0.0f, ceiling = 0.9f;
+    void init(float decayPerFrame, float maxPeak)
     {
-        decay = 1.0f / (0.25f * sampleRate);
-        holds = kBlock / (0.5f * sampleRate);
-        lets = kBlock / (4.0f * sampleRate);
+        peak = smooth = 0.5f;
+        decay = decayPerFrame;
         ceiling = maxPeak;
-        reset();
     }
-    void reset() { peak = smooth = held = 0.5f; }
-    // One block.
-    void process(float* l, float* r)
+    void process(float* l, float* r, int n)
     {
-        alignas(16) float x[kBlock];
-        float most[kBlock / 4], top = 0.0f;
-        // After a short peak the sound is back at once. What stays loud is held down evenly: a level that came up again
-        // between the waves of a low tone would distort it.
-        const F4 floor = splat(held);
-        for (int k = 0; k < kBlock; k += 4)
-        {
-            const F4 v = vmin(vmax(vmax(vabs(load(l + k)), vabs(load(r + k))), floor), splat(40.0f));
-            store(x + k, v);
-            most[k / 4] = peakOf(v);
-        }
-        for (const float m : most)
-            top = std::max(top, m);
-        held += top > held ? holds * (top - held) : -lets * held;
-        // It begins softly, from a little below the ceiling: a corner there would tick when a sound first gets that loud.
-        constexpr float kKnee = 0.1f;
-        constexpr float kRise = 0.1f, kRise4 = 0.3439f, kSmooth = 0.5f, kSmooth4 = 0.9375f; // over one frame, over four
         float p = peak, s = smooth;
-        if (std::max(top, std::max(p, s)) <= ceiling - kKnee)
+        for (int i = 0; i < n; ++i)
         {
-            // Nothing in this block can be turned down, so following it four frames at a time is enough.
-            for (const float m : most)
+            float x = std::max(std::fabs(l[i]), std::fabs(r[i]));
+            x = std::min(x, 40.0f);
+            const float e = x - p;
+            p += (e > 0.0f ? 0.1f : decay) * e;
+            const float d = p - s;
+            s += (d > 0.0f ? 0.5f : decay) * d;
+            if (s > ceiling)
             {
-                p += (m > p ? kRise4 : 4.0f * decay) * (m - p);
-                s += (p > s ? kSmooth4 : 4.0f * decay) * (p - s);
+                const float gain = ceiling / s;
+                l[i] *= gain;
+                r[i] *= gain;
             }
-            peak = p;
-            smooth = s;
-            return;
         }
-        alignas(16) float level[kBlock];
-        F2 p2 = both(p), s2 = both(s);
-        const F2 down = both(decay), up = both(kRise - decay), upSmooth = both(kSmooth - decay), none = both(0.0f);
-        for (int k = 0; k < kBlock; ++k)
-        {
-            // Up fast, down slowly, without asking which.
-            const F2 e = both(x[k]) - p2;
-            p2 = p2 + down * e + up * vmax(e, none);
-            const F2 d = p2 - s2;
-            s2 = s2 + down * d + upSmooth * vmax(d, none);
-            store(level + k, s2);
-        }
-        float unused;
-        apart(p2, peak, unused);
-        smooth = level[kBlock - 1];
-        const F4 c = splat(ceiling), zero = splat(0.0f), wide = splat(2.0f * kKnee), bend = splat(1.0f / (4.0f * kKnee));
-        const F4 from = splat(ceiling - kKnee);
-        for (int k = 0; k < kBlock; k += 4)
-        {
-            const F4 above = vmax(load(level + k) - from, zero), knee = vmin(above, wide);
-            const F4 gain = ratioOf(c, c + knee * knee * bend + (above - knee));
-            store(l + k, load(l + k) * gain);
-            store(r + k, load(r + k) * gain);
-        }
+        peak = p;
+        smooth = s;
     }
 };
 
