@@ -93,11 +93,12 @@ void GrainPool::init(float sampleRate)
     reset();
 }
 
-void GrainPool::reset()
+void GrainPool::reset(bool all)
 {
     for (int i = 0; i < kMost; ++i)
     {
-        grains_[i] = Grain();
+        if (all || grains_[i].remaining != kHeld)
+            grains_[i] = Grain();
         order_[i] = static_cast<uint8_t>(i);
     }
     sinceStart_ = 1;

@@ -984,6 +984,56 @@ void testStop()
     }
 }
 
+// The fade at the end of a sound: backwards from the last frame that was heard, and round where a low sound turns.
+void testEnding()
+{
+    constexpr int kHeard = 6 * kBlock;
+    double worstPlace = 0.0, worstCorner = 0.0, left = 0.0;
+    for (int n = 1; n <= kBlock; ++n)
+        for (int low = 0; low < 2; ++low)
+            for (int phase = 0; phase < 8; ++phase)
+            {
+                Ending e;
+                Random random;
+                random.state = static_cast<uint32_t>(n * 97 + phase);
+                std::vector<double> x, y;
+                for (int b = 0; b <= kHeard / kBlock; ++b)
+                {
+                    e.next();
+                    for (int k = 0; k < kBlock; ++k)
+                    {
+                        const double v = low ? 0.5 * std::sin(2.0 * 3.14159265358979 * (200.0 * static_cast<double>(x.size()) / 44100.0 + phase / 8.0))
+                                             : static_cast<double>(random.unit()) - 0.5;
+                        x.push_back(v);
+                        e.now(0)[k] = e.now(1)[k] = static_cast<float>(v);
+                    }
+                }
+                const size_t end = x.size() - static_cast<size_t>(kBlock - n);
+                e.begin(n);
+                y.assign(x.begin(), x.begin() + static_cast<long>(end));
+                y.insert(y.end(), e.now(0) + n, e.now(0) + kBlock);
+                while (e.sounds())
+                {
+                    e.next();
+                    std::memset(e.now(0), 0, sizeof(float) * kBlock);
+                    std::memset(e.now(1), 0, sizeof(float) * kBlock);
+                    e.add(e.now(0), e.now(1), kBlock);
+                    y.insert(y.end(), e.now(0), e.now(0) + kBlock);
+                }
+                left = std::max(left, std::fabs(y[end + Ending::kFrames - 1]));
+                if (low) // as round as the sine itself, but for the fade
+                    for (size_t k = end - 1; k < end + 2; ++k)
+                        worstCorner = std::max(worstCorner, std::fabs(y[k + 1] - 2.0 * y[k] + y[k - 1]));
+                else
+                    for (size_t k = 0; k < 6; ++k)
+                        worstPlace = std::max(worstPlace, std::fabs(y[end + k] - x[end - 2 - k]));
+            }
+    const double corner = 2.0 * 0.5 * 2.0 * 3.14159265358979 * 200.0 / 44100.0; // of a sine that just runs backwards
+    check(worstPlace < 0.03, "the fade goes back from the last frame" + f(": %.3f off", worstPlace));
+    check(worstCorner < 0.2 * corner, "a low sound turns without a corner" + f(": %.5f of %.5f", worstCorner, corner));
+    check(left < 1e-3, "and it ends" + f(": %.6f", left));
+}
+
 // In SPECTRAL a held note only transposes. SEED and ticks bend the spectrum.
 void testNotesOnlyPlay()
 {
@@ -1443,7 +1493,7 @@ int main(int argc, char** argv)
         testWords, testTape, testPacking, testSpectralRoundTrip, testReverb, testDry,
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
-        testRest, testStop, testNotesOnlyPlay, testMovedSpectrum, testJumps, [] { testStorm(77); }, testShapes, testSky,
+        testRest, testStop, testEnding, testNotesOnlyPlay, testMovedSpectrum, testJumps, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())

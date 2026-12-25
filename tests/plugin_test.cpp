@@ -199,7 +199,7 @@ struct Plugin
     bool active = false, processing = false;
     int64_t now = 0; // frames
     double tempo = 120.0;
-    bool playing = true, inPlace = false, obeySleep = true;
+    bool playing = true, inPlace = false, obeySleep = true, tellsBeats = true;
     std::vector<Event> out;
     std::map<clap_id, int> open; // gestures
     bool gestureFault = false;
@@ -341,7 +341,7 @@ struct Plugin
             const clap_output_events_t oe = {this, push};
             clap_event_transport_t t{};
             t.header = {sizeof t, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
-            t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE |
+            t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | (tellsBeats ? static_cast<uint32_t>(CLAP_TRANSPORT_HAS_BEATS_TIMELINE) : 0u) |
                       (playing ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_PLAYING) : 0u);
             t.tempo = tempo;
             t.tsig_num = t.tsig_denom = 4;
@@ -1191,7 +1191,7 @@ void testStops()
                                 check(p.run(44100, {}, {}, sizes).peak() < kDust, "and it stays silent when FREEZE is let go, " + name);
                                 check(p.run(kWhile, source, {note(0, CLAP_EVENT_NOTE_ON, 64, 6)}, sizes).peak() > 0.002, "and then plays, " + name);
                             }
-                            else if (frozen && way > 0 && trigger == 0)
+                            else if (frozen && trigger == 0)
                             {
                                 p.playing = true;
                                 check(p.run(kWhile, {}, {}, sizes).peak() > 0.002, "the song brings back what is frozen, " + name);
@@ -1250,6 +1250,167 @@ void testChokes()
             const Audio a = p.run(44100 * 3, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, 60, 5)});
             check(frozen ? a.peak(44100 * 2) > 0.002 : a.peak(160) < 1e-12, "a choke while the song plays, mode " + name + ": " + std::to_string(a.peak(160)));
         }
+}
+
+// STOP, FREEZE, a note and PLAY may all come at the same frame, in any order.
+void testTogether()
+{
+    constexpr double kDust = 1e-12;
+    const Timed choke = note(0, CLAP_EVENT_NOTE_CHOKE, -1, -1, 0.0, -1);
+    auto start = [](Plugin& p, int mode, const Source& source, bool frozen) {
+        p.set("Mode", mode);
+        p.set("Mix", 1.0);
+        p.set("Density", 0.8);
+        p.set("Size", 0.6);
+        p.set("Reverb", 0.4);
+        p.set("Feedback", 0.7);
+        p.activate();
+        p.run(44100 * 2, source, {note(0, CLAP_EVENT_NOTE_ON, 60, 5)});
+        if (frozen)
+            p.set("Freeze", 1.0);
+        check(p.run(22050, source).peak() > 0.002, "it sounds");
+    };
+    auto at = [](Timed t, int64_t frame) {
+        t.at = frame;
+        return t;
+    };
+    for (int mode = 0; mode < 6; ++mode)
+        for (int order = 0; order < 2; ++order)
+            for (int what = 0; what < 15; ++what)
+            {
+                if (! mine())
+                    continue;
+                const std::string name = " (mode " + std::to_string(mode) + ", order " + std::to_string(order) + ")";
+                const bool waves = what == 6 || what == 7;
+                Plugin p(waves ? SIXTEEN_INPUT_EXTERNAL : SIXTEEN_INPUT_TRACK);
+                const Source source = waves ? Source() : Source(music);
+                const Timed on = setParam(0, p.id("Freeze"), 1.0), off = setParam(0, p.id("Freeze"), 0.0), key = note(0, CLAP_EVENT_NOTE_ON, 64, 6);
+                auto both = [&](const Timed& a, const Timed& b, int64_t frame = 7) {
+                    return order == 0 ? std::vector<Timed>{at(a, frame), at(b, frame)} : std::vector<Timed>{at(b, frame), at(a, frame)};
+                };
+                if (what < 3)
+                {
+                    // Silenced, and then FREEZE is let go together with a note, PLAY or nothing: the recording is gone.
+                    start(p, mode, source, true);
+                    p.playing = false;
+                    p.run(order == 0 ? 640 : 44100, {}, {choke});
+                    p.playing = what == 1;
+                    const double left = p.run(44100 * 3, {}, what == 0 ? both(off, key) : std::vector<Timed>{at(off, what == 1 ? 0 : 7)}).peak();
+                    check(left < kDust, "what was silenced does not come back, " + std::to_string(what) + name + ": " + std::to_string(left));
+                }
+                else if (what == 3 || what == 4)
+                {
+                    // STOP as FREEZE is let go, or up to four blocks after that.
+                    start(p, mode, source, true);
+                    p.playing = what == 3;
+                    const int64_t later = order == 0 ? 0 : 1 + 13 * mode;
+                    const Audio a = p.run(44100 * 3, {}, what == 3 ? both(off, choke) : std::vector<Timed>{at(off, 0), at(choke, later)});
+                    check(a.peak(320) < kDust, "STOP ends what FREEZE lets go, " + std::to_string(what) + name + ": " + std::to_string(a.peak(320)));
+                }
+                else if (what == 5)
+                {
+                    // STOP as FREEZE is pressed keeps the recording.
+                    start(p, mode, source, false);
+                    p.playing = false;
+                    const Audio a = p.run(22050, {}, both(on, choke));
+                    p.playing = true;
+                    const double back = p.run(44100 * 4, {}).peak();
+                    check(a.peak(320) < kDust && back > 0.002, "FREEZE and STOP" + name + ": " + std::to_string(a.peak(320)) + ", then " + std::to_string(back));
+                }
+                else if (waves)
+                {
+                    // FREEZE holds the waves that sound. They outlast a choke while the song plays, and come back with it.
+                    start(p, mode, source, true);
+                    p.playing = what == 6;
+                    const Audio a = p.run(44100 * 2, {}, {order == 0 ? choke : note(0, CLAP_EVENT_NOTE_CHOKE, 60, 5)});
+                    p.playing = true;
+                    const double back = p.run(44100 * 3, {}).peak();
+                    check((what == 6) == (a.peak(22050) > 0.002) && back > 0.002, "frozen waves, " + std::to_string(what) + name + ": " + std::to_string(a.peak(22050)) + ", then " + std::to_string(back));
+                }
+                else if (what == 8)
+                {
+                    // The clock on the right output ends as well.
+                    p.set("Right Out", 1.0);
+                    start(p, mode, source, order == 1);
+                    p.playing = false;
+                    const Audio a = p.run(44100 * 3, {}, {choke});
+                    p.playing = true;
+                    const double back = p.run(44100, music).peak();
+                    check(a.peak(320) < kDust && back > 0.002, "no triggers after STOP" + name + ": " + std::to_string(a.peak(320)) + ", then " + std::to_string(back));
+                }
+                else if (what == 9)
+                {
+                    // A host may reset, or start the plug-in again, at another rate too.
+                    start(p, mode, source, true);
+                    p.playing = false;
+                    p.run(order == 0 ? 70 : 44100, {}, {choke});
+                    p.p->reset(p.p);
+                    double left = p.run(44100, {}).peak(320);
+                    p.deactivate();
+                    p.activate(order == 0 ? 44100.0 : 48000.0);
+                    left = std::max(left, p.run(44100, {}).peak());
+                    p.playing = true;
+                    const double back = p.run(44100 * 4, {}).peak();
+                    check(left < kDust && back > 0.002, "a reset wakes nothing" + name + ": " + std::to_string(left) + ", then " + std::to_string(back));
+                }
+                else if (what == 10)
+                {
+                    // A host that does not say where the song is
+                    p.tellsBeats = false;
+                    start(p, mode, source, true);
+                    const double on1 = p.run(44100 * 3, {}, {choke}).peak(44100);
+                    p.playing = false;
+                    const double off1 = p.run(44100, {}, {choke}).peak(320);
+                    p.playing = true;
+                    const double back = p.run(44100 * 3, {}).peak();
+                    check(on1 > 0.002 && off1 < kDust && back > 0.002, "without a place in the song" + name + ": " + std::to_string(on1) + ", " + std::to_string(off1) + ", " + std::to_string(back));
+                }
+                else if (what == 11)
+                {
+                    // Silenced it takes no time, and is there when the song starts, which wakes no plug-in that sleeps.
+                    start(p, mode, source, order == 1);
+                    p.playing = false;
+                    const Audio a = p.run(44100 * 4, {}, {choke});
+                    check(order == 1 ? a.sleeps == 0 : a.firstSleep >= 0 && a.firstSleep < 8820, "it rests" + name + ": " + std::to_string(a.sleeps) + " from " + std::to_string(a.firstSleep));
+                }
+                else if (what == 12)
+                {
+                    // A memory, or a recording in a project, is heard at once.
+                    start(p, mode, source, true);
+                    const auto kept = p.save();
+                    p.playing = false;
+                    p.run(order == 0 ? 640 : 44100, {}, {choke});
+                    check(p.load(kept), "load");
+                    const double back = p.run(44100 * 4, {}).peak();
+                    check(back > 0.002, "a recording that arrives is heard" + name + ": " + std::to_string(back));
+                }
+                else if (what == 14)
+                {
+                    // A live input that goes on is recorded and heard again, but not while FREEZE is on.
+                    start(p, mode, music, order == 1);
+                    p.playing = false;
+                    const Audio a = p.run(44100 * 6, music, {choke});
+                    check(a.peak(2000) > 0.002 == (order == 0), "a live input that goes on" + name + ": " + std::to_string(a.peak(2000)));
+                }
+                else
+                {
+                    // Waves that sound by themselves are silenced with the rest.
+                    p.set("Source", 2.0);
+                    p.set("Mode", mode);
+                    p.set("Mix", 1.0);
+                    p.activate();
+                    const double before = p.run(44100 * 2, {}).peak();
+                    p.playing = false;
+                    const double left = p.run(44100 * 3, {}, {choke}).peak(320);
+                    if (order == 1)
+                        p.set("Bank", 3.0);
+                    const double still = p.run(22050, {}).peak();
+                    p.playing = true;
+                    const double back = p.run(44100 * 2, {}).peak();
+                    check(before > 0.002 && left < kDust && still < kDust && back > 0.002, "waves without notes" + name + ": " + std::to_string(before) + ", " + std::to_string(left)
+                                                                                                 + ", " + std::to_string(still) + ", " + std::to_string(back));
+                }
+            }
 }
 
 void testNotes()
@@ -1827,6 +1988,7 @@ int main(int argc, char** argv)
         testStops();
         testShortest();
         testChokes();
+    testTogether();
         testState();
         testPresetsAndSplits(list);
         testSounds(list);

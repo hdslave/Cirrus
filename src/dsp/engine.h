@@ -110,6 +110,7 @@ public:
     {
         double beat = 0.0, perFrame = 0.0; // at the first frame of the next process()
         bool playing = false;
+        bool moves = false; // it plays, though the host may not say where it is
     };
     void song(const Song& s) { song_ = s; }
 
@@ -117,9 +118,11 @@ public:
     void noteOn(int key, float velocity);
     void noteOff(int key);
     void notesOff();
-    // Everything stops within three milliseconds. With FREEZE on and the song stopped, what is held stays silent until a
-    // note, SEED or the song starts, and is dropped when FREEZE is let go.
+    // Everything stops within three milliseconds. With the song stopped nothing sounds after that until a note, SEED, the
+    // song, or a live input that is not frozen out. What FREEZE holds is kept for them, and dropped when FREEZE is let go.
     void silence();
+    // Is there something that the song would bring back?
+    bool hushed() const { return hushed_ && (frozen_ || controls.triggerOut || (wavesOn_ && ! wavesNeedNotes())); }
     void seed(bool held);
     void learnGain() { gain_.learn(); }
     // [audio, or while it stands still] Before reset(): what kind of track this is.
@@ -128,7 +131,7 @@ public:
     void process(const float* inL, const float* inR, float* outL, float* outR, int frames);
 
     bool frozen() const { return frozen_; }
-    bool resting() const; // nothing sounds and nothing will without new input
+    bool resting() const; // nothing sounds and nothing will without new input, or the song if it is hushed()
     int untilBlock() const { return kBlock - at_; } // frames until the next block is made
     uint32_t tail() const; // frames until it rests
 
@@ -136,7 +139,7 @@ public:
     // Copies what is on the tape now. Safe while the audio thread runs.
     bool capture(Recording& to) const;
     // Puts a recording on the tape, frozen, at the start of the next block. Safe while the audio thread runs.
-    bool recall(const Recording& from);
+    bool recall(const Recording& from, bool hushed = false);
     void cancelRecall(); // when the audio thread has not come to it yet
     // [main] While this stays the same, so does what capture() gives. It moves with every block that is recorded.
     uint32_t recording() const { return written_.load(std::memory_order_acquire) + generation_.load(std::memory_order_acquire) + recalls_; }
@@ -177,7 +180,7 @@ private:
         uint8_t loudness[kOverview] = {};
         int recorded = 0;
         Layout layout;
-        bool textures = false;
+        bool textures = false, hushed = false;
         int mode = kGrain;
         uint8_t waves = 0;
     };
@@ -187,6 +190,7 @@ private:
     void change();
     Layout wantedLayout() const;
     void freeze();
+    void hush();
     void inputBlock(bool waves, float* l, float* r);
     void feedbackSoft(float* l, float* r, float amount);
     void feedbackLimit(float* l, float* r, float amount);
@@ -213,7 +217,7 @@ private:
     Diffuser diffuser_;
     PitchShifter shifter_;
     TapeMachine machine_;
-    Ending ending_;
+    Ending ending_; // and the output, block after block
     Reverb reverb_;
     Limiter feedbackLimiter_, wetLimiter_;
     Svf dcBlock_[2], feedbackFilter_[2], lowPass_[2], highPass_[2];
@@ -224,7 +228,7 @@ private:
 
     // The block being filled, and the one being heard
     int at_ = 0;
-    alignas(16) float in_[2][kBlock + kPad] = {}, out_[2][kBlock + kPad] = {}, back_[2][kBlock + kPad] = {};
+    alignas(16) float in_[2][kBlock + kPad] = {}, back_[2][kBlock + kPad] = {};
     uint8_t hand_[kBlock] = {}, ticks_[kBlock] = {};
     Ramp dry_, wet_, mono_, inGain_;
     Ramp::Line dryLine_ = {1.0f, 0.0f}, monoLine_ = {0.0f, 0.0f};
@@ -255,7 +259,8 @@ private:
     int mode_ = kGrain;
     Layout layout_;
     float duck_ = 0.0f;        // 0 .. 1, the wet sound's level around changes
-    bool hushed_ = false;      // what FREEZE holds was silenced
+    bool hushed_ = false;      // silenced, until something wakes it
+    bool choked_ = false, woken_ = false; // since the last block
     float crossing_ = -1.5f;   // GRAIN: seconds into the delay part (above 0) or away from it
     bool wasDelay_ = false, wavesOn_ = false;
     bool frozen_ = false;
@@ -285,7 +290,8 @@ private:
     Song song_;
     double freeBeat_ = 0.0;
     int lastTick_ = -1;
-    bool wasPlaying_ = false;
+    bool wasPlaying_ = false, wasMoving_ = false;
+    bool moves() const { return song_.playing || song_.moves; }
     int pulse_ = 0, pulseGap_ = 0;
 
     // Rest

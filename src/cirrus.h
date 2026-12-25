@@ -64,7 +64,7 @@ private:
     void event(const clap_event_header_t* e, const clap_output_events_t* out);
     void stir();
     bool turnsKnob(const clap_event_header_t* e) const;
-    bool play(Packed&& p);
+    bool play(Packed&& p, bool hushed = false);
     void noteOn(int port, int channel, int key, int id, double velocity);
     void noteOff(int port, int channel, int key, int id, bool choke, uint32_t time, const clap_output_events_t* out);
     const Packed& frozen();

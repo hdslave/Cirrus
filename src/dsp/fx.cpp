@@ -402,29 +402,16 @@ void TapeMachine::process(float* l, float* r, float amount, Random& random)
 
 // ---------------------------------------------------------------- the end of a sound
 
-CIRRUS_NOINLINE void Ending::keep(const float* l, const float* r)
-{
-    for (int k = 0; k < kBlock; k += 4)
-    {
-        store(past_[0] + block_ * kBlock + k, load(l + k));
-        store(past_[1] + block_ * kBlock + k, load(r + k));
-    }
-    block_ = (block_ + 1) % (kFrames / kBlock);
-}
-
-void Ending::begin(const float* l, const float* r, int n)
+void Ending::begin(int n)
 {
     constexpr float kFarthest = 0.2f, kLeast = 1.0f / (2 * kBlock);
     constexpr float kLow = 0.21f; // the bend of a 1.5 kHz sine against its slope
     bendStep_ = kLeast;
     for (int c = 0; c < 2; ++c)
     {
-        const float* const now = c == 0 ? l : r;
         float* const back = back_[c];
-        for (int k = 0; k < n; ++k)
-            back[k] = now[n - 1 - k];
-        for (int k = n; k < kFrames; ++k)
-            back[k] = past_[c][(block_ * kBlock + kFrames - 1 - (k - n)) % kFrames];
+        for (int k = 0; k < kFrames; ++k)
+            back[k] = out_[c][(block_ * kBlock + n - 1 - k + kKept) % kKept];
         // Backwards means a corner, which ticks on a low sound. There the way it was going is added and dies away. It moves
         // the wave by 4/27 of its slope and length at most, so a steep one has to be short. A bright sound hides the corner.
         float steep = 1e-9f, bent = 0.0f;
@@ -438,6 +425,10 @@ void Ending::begin(const float* l, const float* r, int n)
         bendStep_ = std::max(bendStep_, std::fabs(bend_[c]) * (4.0f / (27.0f * kFarthest)));
     }
     done_ = 0;
+    alignas(16) float first[2][kBlock + kPad] = {}; // add() may write past what it is asked for
+    add(first[0], first[1], kBlock - n);
+    for (int c = 0; c < 2; ++c)
+        std::memcpy(now(c) + n, first[c], sizeof(float) * static_cast<size_t>(kBlock - n));
 }
 
 CIRRUS_NOINLINE void Ending::add(float* l, float* r, int frames)

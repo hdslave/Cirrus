@@ -50,7 +50,7 @@ public:
     static constexpr int kClosest = kBlock + 2; // the nearest delay that only reads what has been written
 
     void init(float sampleRate);
-    void reset();
+    void reset(bool all = true); // or all but those that FREEZE holds
     int count() const;
 
     // Where a grain reads, for the screen: 0 at the record head, 1 at the oldest sound. -1 when it is silent.

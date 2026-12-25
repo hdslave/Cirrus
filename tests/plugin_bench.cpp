@@ -25,7 +25,7 @@ const char* const kPresetScenes[] = {
     "first-light", "slow-weather", "octave-dust", "backwards",  "clicks",      "eighth-notes", "sixteenth-rain", "hold-seed", "warm-cassette", "plain-echo",
     "dotted",      "rising-echo",  "many-taps",   "comb",       "beat-slicer", "swarm",        "thick-air",      "low-swarm", "stretch",       "fifth-above",
     "crawl",       "loop",         "dark-loop",   "glass",      "melted",      "robots",       "tremor",         "wave-cloud"};
-const char* const kOther[] = {"wave-chord", "wave-plucks", "wave-notes-spectral", "wake", "stop", "recall", "asleep", "asleep-turned", "storm-grain",
+const char* const kOther[] = {"wave-chord", "wave-plucks", "wave-notes-spectral", "wake", "stop", "silenced", "recall", "asleep", "asleep-turned", "storm-grain",
                               "storm-delay", "storm-swarm", "storm-stretch", "storm-loop", "storm-spectral", "grain-rate", "paint-full", "paint-moving", "paint-spectral", "paint-swarm",
                               "paint-stretch"};
 
@@ -43,6 +43,7 @@ union Event
     clap_event_param_value_t value;
 };
 std::vector<Event> events; // for the next block
+bool plays = true;
 
 void set(Param p, double v)
 {
@@ -76,7 +77,7 @@ void block(bool measured, bool silent = false)
     ib.channel_count = ob.channel_count = 2;
     clap_event_transport_t t{};
     t.header = {sizeof t, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
-    t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_IS_PLAYING;
+    t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | (plays ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_PLAYING) : 0u);
     t.tempo = 120.0;
     t.song_pos_beats = static_cast<clap_beattime>(static_cast<double>(now) / 22050.0 * CLAP_BEATTIME_FACTOR);
     const clap_input_events_t ie = {nullptr, [](const clap_input_events_t*) { return static_cast<uint32_t>(events.size()); },
@@ -204,6 +205,22 @@ int main(int argc, char** argv)
             for (int i = 0; i < 40; ++i)
                 block(i < 3);
         }
+    }
+    else if (scene == "silenced")
+    {
+        // STOP pressed twice while FREEZE holds a heavy sound
+        m.loadPreset("thick-air");
+        for (int i = 0; i < 1200; ++i)
+            block(false);
+        set(pFreeze, 1);
+        for (int i = 0; i < 200; ++i)
+            block(false, true);
+        plays = false;
+        Event e{};
+        e.note = {{sizeof(clap_event_note_t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_CHOKE, 0}, -1, -1, -1, -1, 0.0};
+        events.push_back(e);
+        for (int i = 0; i < 1000; ++i)
+            block(i >= 100, true);
     }
     else if (scene == "asleep" || scene == "asleep-turned")
     {

@@ -106,11 +106,15 @@ bool Cirrus::onActivate(double sampleRate)
     for (uint32_t i = 0; i < kParams; ++i)
         apply(i, value(i));
     engine_.route(route_.load(std::memory_order_relaxed));
+    bool hushed = false;
     if (! ready_ || readyRate_ != sampleRate)
     {
         // A frozen recording moves to the new engine.
         if (ready_ && waiting_.empty() && value(pFreeze) > 0.5)
+        {
             waiting_ = frozen();
+            hushed = engine_.hushed();
+        }
         ready_ = engine_.init(sampleRate);
         readyRate_ = sampleRate;
     }
@@ -120,7 +124,7 @@ bool Cirrus::onActivate(double sampleRate)
         return false;
     if (! waiting_.empty())
     {
-        play(std::move(waiting_));
+        play(std::move(waiting_), hushed);
         waiting_ = Packed();
     }
     heldCount_ = 0;
@@ -148,7 +152,7 @@ bool Cirrus::turnsKnob(const clap_event_header_t* e) const
 
 void Cirrus::stir()
 {
-    if (standing_)
+    if (standing_ && ! engine_.hushed())
         engine_.reset(); // the same start, however the host cut the silence before it
     standing_ = false;
 }
@@ -203,18 +207,20 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
 
     engine_.watched = screenOpen_.load(std::memory_order_relaxed);
     double beat = 0.0, perFrame = 2.0 / sampleRate_;
-    bool playing = false;
+    bool playing = false, moves = false;
     if (const clap_event_transport_t* t = p->transport)
     {
+        moves = (t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
         if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && t->tempo > 0.0)
             perFrame = t->tempo / (60.0 * sampleRate_);
         if (t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE)
         {
             beat = static_cast<double>(t->song_pos_beats) / static_cast<double>(CLAP_BEATTIME_FACTOR);
-            playing = (t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
+            playing = moves;
         }
     }
-    engine_.song({beat, perFrame, playing}); // the first events are already part of it
+    if (standing_ && moves && engine_.hushed())
+        stir();
     slices(
         p,
         [&](uint32_t from, uint32_t to) {
@@ -235,7 +241,7 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
                 if (from == to)
                     return;
                 const uint32_t n = std::min(to - from, static_cast<uint32_t>(engine_.untilBlock()));
-                engine_.song({beat + from * perFrame, perFrame, playing});
+                engine_.song({beat + from * perFrame, perFrame, playing, moves});
                 engine_.process(inL ? inL + from : kSilence, inL ? inR + from : kSilence, outL + from, outR ? outR + from : spare,
                                 static_cast<int>(n));
                 from += n;
@@ -263,14 +269,15 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
                 screenChanged();
         }
     }
-    if (standing_)
+    const bool waits = engine_.hushed(); // for the song, among others, which wakes no plug-in that sleeps
+    if (standing_ && ! waits)
         return CLAP_PROCESS_SLEEP; // silent until something wakes it
     // A host may stop calling after some seconds of silence, but the tape may still hold sound that is to come back.
     quietBlocks_ = heard ? 0 : quietBlocks_ + 1;
     if (quietBlocks_ >= 1024)
     {
         quietBlocks_ = 0;
-        if (! engine_.resting())
+        if (waits || ! engine_.resting())
             wake();
     }
     return CLAP_PROCESS_CONTINUE;
@@ -436,10 +443,10 @@ void Cirrus::clearSlot(int i)
 }
 
 // Puts a recording on the tape and keeps it as what is frozen, so that the next save need not pack it again.
-bool Cirrus::play(Packed&& p)
+bool Cirrus::play(Packed&& p, bool hushed)
 {
     Recording r;
-    if (! unpack(p, r) || ! engine_.recall(r))
+    if (! unpack(p, r) || ! engine_.recall(r, hushed))
         return false;
     frozen_ = std::move(p);
     frozenRecalled_ = true;

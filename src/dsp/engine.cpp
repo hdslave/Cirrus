@@ -164,7 +164,6 @@ void Engine::reset()
     }
     pitchWalk_.init(0.2f / sampleRate_);
     std::memset(in_, 0, sizeof in_);
-    std::memset(out_, 0, sizeof out_);
     std::memset(back_, 0, sizeof back_);
     std::memset(hand_, 0, sizeof hand_);
     std::memset(ticks_, 0, sizeof ticks_);
@@ -172,7 +171,8 @@ void Engine::reset()
     at_ = 0;
     random_.state = 0x21;
     duck_ = 0.0f;
-    hushed_ = false;
+    hushed_ = keep && ! woken_ && (choked_ ? ! moves() : hushed_);
+    choked_ = woken_ = false;
     ending_.reset();
     freezeLevel_ = frozen_ ? 1.0f : 0.0f;
     tailStored_ = tailBlend_ = 0;
@@ -185,7 +185,7 @@ void Engine::reset()
     seedHeld_ = seedStart_ = glitchAsked_ = false;
     freeBeat_ = 0.0;
     lastTick_ = -1;
-    wasPlaying_ = false;
+    wasPlaying_ = wasMoving_ = false;
     pulse_ = 0;
     pulseGap_ = 1 << 20;
     quietIn_ = quietOut_ = keep ? 0 : 1 << 24; // an empty tape has nothing to wait for
@@ -214,7 +214,7 @@ void Engine::noteOn(int key, float velocity)
     lastVelocity_ = velocity;
     noteSeen_ = true;
     seedStart_ = true;
-    hushed_ = false;
+    woken_ = true;
     tapeNotes_ = tapeNotes_ || frozen_;
 }
 
@@ -239,7 +239,7 @@ void Engine::notesOff() { noteCount_ = 0; }
 // What lies between the tape and the output: nothing goes around once more, and no filter rings on.
 void Engine::stopPlayers()
 {
-    grains_.reset();
+    grains_.reset(! frozen_);
     delay_.reset();
     looper_.reset();
     stretcher_.reset();
@@ -256,31 +256,6 @@ void Engine::stopPlayers()
     }
 }
 
-void Engine::silence()
-{
-    notesOff();
-    seedHeld_ = seedStart_ = glitchAsked_ = false;
-    voice_.reset();
-    stopPlayers();
-    machine_.clear();
-    reverb_.clear();
-    // What came in and was played in this block up to now belongs to what ends.
-    for (float* i : in_)
-        std::memset(i, 0, sizeof(float) * static_cast<size_t>(at_));
-    std::memset(hand_, 0, static_cast<size_t>(at_));
-    // What waits in the output block is dropped, and what was heard last fades.
-    ending_.begin(out_[0], out_[1], at_ + 1);
-    for (float* o : out_)
-        std::memset(o + at_ + 1, 0, sizeof(float) * static_cast<size_t>(kBlock + kPad - 1 - at_));
-    ending_.add(out_[0] + at_ + 1, out_[1] + at_ + 1, kBlock - 1 - at_);
-    duck_ = wet_.now = 0.0f;
-    pulse_ = 0;
-    if (frozen_)
-        hushed_ = ! song_.playing;
-    else
-        forget();
-}
-
 // The tape is empty, and so is SPECTRAL's memory.
 void Engine::forget()
 {
@@ -291,13 +266,50 @@ void Engine::forget()
         spectral_.reset();
         texturesFilled_ = 0;
     }
+    tailBlend_ = 0;
+    publish(true); // before anyone may read again, or what the tape held would be taken for the new recording
     generation_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void Engine::silence()
+{
+    notesOff();
+    seedHeld_ = seedStart_ = glitchAsked_ = false;
+    // What came in and was played in this block up to now belongs to what ends.
+    for (float* i : in_)
+        std::memset(i, 0, sizeof(float) * static_cast<size_t>(at_));
+    std::memset(hand_, 0, static_cast<size_t>(at_));
+    // What waits in the output block is dropped, and what was heard last fades.
+    ending_.begin(at_ + 1);
+    choked_ = true;
+    woken_ = false;
+}
+
+// The rest of it is done once per block, when it is known whether FREEZE, a note or the song came at the same time.
+void Engine::hush()
+{
+    if (choked_)
+    {
+        voice_.reset();
+        stopPlayers();
+        machine_.clear();
+        reverb_.clear();
+        duck_ = wet_.now = 0.0f;
+        pulse_ = 0;
+        if (! frozen_)
+            forget();
+        hushed_ = ! moves();
+    }
+    if (! hushed_)
+        return;
+    const bool heard = ! frozen_ && controls.source != kWavesOnly && peakOfBlock(in_[0], in_[1]) > 1e-5f;
+    hushed_ = ! (woken_ || heard);
 }
 
 void Engine::seed(bool held)
 {
     seedStart_ = seedStart_ || (held && ! seedHeld_);
-    hushed_ = hushed_ && ! held;
+    woken_ = woken_ || held;
     tapeNotes_ = tapeNotes_ || (held && frozen_);
     glitchAsked_ = glitchAsked_ || held;
     seedHeld_ = held;
@@ -337,11 +349,11 @@ int Engine::notesNow(float* semitones, float* levels) const
 void Engine::clockSeeds(int from, int to)
 {
     const int n = to - from;
+    const bool moving = moves();
+    woken_ = woken_ || (moving && ! wasMoving_);
+    wasMoving_ = moving;
     if (song_.playing && ! wasPlaying_)
-    {
         lastTick_ = -1;
-        hushed_ = false;
-    }
     if (! song_.playing && wasPlaying_)
         freeBeat_ = song_.beat;
     wasPlaying_ = song_.playing;
@@ -397,8 +409,8 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
         // The frame that completes the block hears the new one's first, so everything is kBlock - 1 frames late.
         const int whole = at_ + n == kBlock ? n - 1 : n;
         auto mix = [&](int from, int to) {
-            float* const wl = out_[0] + at_ + 1;
-            float* const wr = out_[1] + at_ + 1;
+            const float* const wl = ending_.now(0) + at_ + 1;
+            const float* const wr = ending_.now(1) + at_ + 1;
             const bool pulses = monoLine_.from > 0.0f || monoLine_.step != 0.0f;
             for (int k = from; k < to; ++k)
             {
@@ -426,8 +438,8 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
             const float g = dryLine_.at(kBlock), m = monoLine_.at(kBlock);
             block();
             const float a = l * g, b = r * g;
-            yl[whole] = a + (0.5f * (l + r) * g - a) * m + out_[0][0];
-            yr[whole] = b - b * m + out_[1][0];
+            yl[whole] = a + (0.5f * (l + r) * g - a) * m + ending_.now(0)[0];
+            yr[whole] = b - b * m + ending_.now(1)[0];
             at_ = 0;
         }
         else
@@ -561,7 +573,7 @@ void Engine::change()
             tapeNotes_ = true;
             voice_.reset();
             frozen_ = true;
-            hushed_ = false;
+            hushed_ = standby_.hushed && ! woken_;
             freezeLevel_ = 1.0f;
             holdFreeze_ = true;
             holdBlocks_ = 0;
@@ -641,10 +653,8 @@ void Engine::freeze()
         if (hushed_) // what was silenced does not come back
         {
             stopPlayers();
-            tailBlend_ = 0;
             forget();
         }
-        hushed_ = false;
     }
     freezeLevel_ += ((frozen_ ? 1.0f : 0.0f) - freezeLevel_) * 0.5f * blockSeconds_; // two seconds
 }
@@ -828,7 +838,9 @@ void Engine::block()
 {
     smooth();
     freeze();
+    hush();
     change();
+    choked_ = woken_ = false;
 
     const Controls& c = controls;
     float inputPeak = peakOfBlock(in_[0], in_[1]);
@@ -1086,15 +1098,17 @@ void Engine::block()
         afterFirst(mode_, feedback);
     }
     glitchAsked_ = false;
+    if (hushed_)
+        starts.count = 0;
 
     // --- levels ---
     const float level = duck_ * crossingLevel * (synth ? 1.0f : kWetGain[delaying ? static_cast<int>(kDelay) : mode_]);
     const float wetTarget = mix * (2.0f - mix) * level;
     const Levels v = mixLevels(mode_, mix, reverb, feedback, waves);
     const Ramp::Line w = wet_.to(wetTarget);
-    float* const ol = out_[0];
-    float* const orr = out_[1];
-    ending_.keep(ol, orr);
+    ending_.next();
+    float* const ol = ending_.now(0);
+    float* const orr = ending_.now(1);
     {
         F4 g = ramp4(w.at(1), w.step);
         const F4 dg = splat(4.0f * w.step);
@@ -1190,7 +1204,11 @@ void Engine::block()
 
 bool Engine::resting() const
 {
-    if (frozen_ || quietOut_ == 0 || standbyState_.load(std::memory_order_relaxed) != kFreeBuffer)
+    if (quietOut_ == 0 || standbyState_.load(std::memory_order_relaxed) != kFreeBuffer)
+        return false;
+    if (hushed_) // by then the picture knows as well, also when the page has just been opened
+        return quietIn_ > 4 * kShowParts && quietOut_ > 4 * kShowParts && showed_ == watched;
+    if (frozen_)
         return false;
     if (wavesOn_ && ! (wavesNeedNotes() && noteCount_ == 0))
         return false;
@@ -1242,7 +1260,7 @@ void Engine::show(int part, bool on)
     if (grains || spectral || ! on)
         for (int i = from(kPlaces); i < to(kPlaces); ++i)
         {
-            const float place = grains && on ? grains_.place(tape_, i) : -1.0f;
+            const float place = grains && on && ! hushed_ ? grains_.place(tape_, i) : -1.0f;
             view_.level[i].store(place < 0.0f ? 0 : static_cast<uint8_t>(clamp01(grains_.level(i)) * 255.0f), std::memory_order_relaxed);
             if (place >= 0.0f)
                 view_.place[i].store(static_cast<uint16_t>(clamp01(place) * 65535.0f), std::memory_order_relaxed);
@@ -1255,7 +1273,7 @@ void Engine::show(int part, bool on)
         {
             const int first = bands_[i], end = bands_[i + 1];
             float m = 0.0f;
-            for (int b = first; on && x && b <= std::max(end - 1, first); b += 1 + (end - first) / 12)
+            for (int b = first; on && ! hushed_ && x && b <= std::max(end - 1, first); b += 1 + (end - first) / 12)
                 m = std::max(m, x[b]);
             // A full-scale sine is about 1,250 high: -72 dB .. 0 dB.
             uint32_t bits;
@@ -1280,7 +1298,8 @@ void Engine::show(int part, bool on)
     if (grains || spectral)
         return;
     float place[kPlaces], level[kPlaces];
-    const int n = wasDelay_          ? delay_.places(tape_, frozen_, place, level)
+    const int n = hushed_            ? 0
+                  : wasDelay_        ? delay_.places(tape_, frozen_, place, level)
                   : mode_ == kLoop   ? looper_.places(tape_, place, level)
                                      : stretcher_.places(tape_, place, level);
     for (int i = 0; i < kPlaces; ++i)
@@ -1449,7 +1468,7 @@ void Engine::cancelRecall()
     standbyState_.compare_exchange_strong(expected, kFreeBuffer, std::memory_order_acq_rel);
 }
 
-bool Engine::recall(const Recording& from)
+bool Engine::recall(const Recording& from, bool hushed)
 {
     if (! memory_ || from.empty())
         return false;
@@ -1466,6 +1485,7 @@ bool Engine::recall(const Recording& from)
     standby_.mode = from.mode < kModes ? from.mode : static_cast<int>(kGrain);
     standby_.textures = from.textures.size() == kTextureBytes;
     standby_.waves = from.waves;
+    standby_.hushed = hushed;
     if (standby_.textures)
     {
         const size_t levels = static_cast<size_t>(Spectral::textureFloats()) * sizeof(float);

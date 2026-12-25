@@ -169,14 +169,17 @@ class Ending
 public:
     static constexpr int kFrames = 4 * kBlock; // 3 ms
     void reset() { *this = Ending(); }
-    void keep(const float* l, const float* r); // every block that was heard
-    // The sound ends after n frames of this block, which is not kept yet.
-    void begin(const float* l, const float* r, int n);
+    // The block of the output that is played or made. The four before it are what a fade is made of.
+    float* now(int channel) { return out_[channel] + block_ * kBlock; }
+    void next() { block_ = block_ < kKept / kBlock - 1 ? block_ + 1 : 0; }
+    // The sound ends after n frames of this block. The rest of the block gets the first part of the fade.
+    void begin(int n);
     bool sounds() const { return done_ < kFrames; }
     void add(float* l, float* r, int frames); // the next frames of it
 
 private:
-    alignas(16) float past_[2][kFrames] = {}, back_[2][kFrames + kPad] = {};
+    static constexpr int kKept = kFrames + kBlock;
+    alignas(16) float out_[2][kKept] = {}, back_[2][kFrames + kPad] = {};
     float bend_[2] = {}, bendStep_ = 1.0f;
     int block_ = 0, done_ = kFrames;
 };
