@@ -59,6 +59,7 @@ private:
         // Angles, 65,536 to the turn: of the partials that came in, how far they get from one frame to the next, and the
         // ones they are played at.
         uint16_t *phase, *turn, *own;
+        float loudest = 0.0f; // partial of the last second or so, for SHAPE
     };
     static constexpr int kSteps = 26;
     static constexpr int kTuned = kHalf / 2; // partials whose pitch is looked after: up to 11 kHz a few hertz can be heard
@@ -79,11 +80,12 @@ private:
     void warp(const float* in, float* out, int from, int to) const;
     void shift(const float* in, float* out, int from, int to) const;
     void glitch(float* x, int part, int from, int to);
-    void quantize(float* x, float* shown, int from, int to);
-    void setPhases(Side& c, int from, int to);
+    void quantize(Side& c, float* x, int from, int to);
+    void turnOn(Side& c, int from, int to);
     void turnMoved(Side& c, int from, int to);
+    void lead(Side& c, int from, int to);
+    void setPhases(Side& c, int from, int to);
     void toComplex(int from, int to);
-    void hold(int from, int to);
     void toPacked(int from, int to);
     void overlap(const Side& c, int from, int to);
 
@@ -105,7 +107,6 @@ private:
     bool warps_ = false, shifts_ = false;
     float curve_[4] = {}; // of the warp
     int32_t scatter_ = 0; // of the phases
-    alignas(16) float before_[2][4] = {}; // the partials below the next ones that hold() takes
     int glitchKind_ = 0;
     bool glitchAsked_ = false;
     float carried_ = 0.0f, factor_ = 1.0f; // from one part of a glitch to the next

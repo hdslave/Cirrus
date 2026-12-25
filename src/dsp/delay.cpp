@@ -96,6 +96,7 @@ void Delay::init(float sampleRate)
     clock_.longest = static_cast<int>(sampleRate * 64.0f);
     clock_.shortestFade = 1.0f / (sampleRate * 0.02f);
     clock_.longestFade = 1.0f / (sampleRate * 0.25f);
+    clock_.quickFade = 1.0f / (sampleRate * 0.005f);
     clock_.fadeStep = clock_.shortestFade;
     clock_.jitter = sampleRate * 0.001f;
     wobble_ = 0.0f;
@@ -161,7 +162,10 @@ void Delay::clockBlock(const uint8_t* seeds, bool taps, int tape)
     }
     c.since = std::min(c.since + kBlock - 1 - last, 1 << 28);
 
-    if (c.change && (tapped || c.fade >= 1.0f))
+    // A tap does not wait for the last change to fade, but that one still ends softly.
+    if (tapped && c.fade < 1.0f)
+        c.fadeStep = std::max(c.fadeStep, c.quickFade);
+    if (c.change && c.fade >= 1.0f)
     {
         ++c.rotate;
         c.interval[0] = c.interval[1];

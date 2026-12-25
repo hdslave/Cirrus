@@ -15,7 +15,9 @@ void Looper::init(float sampleRate)
 
 void Looper::reset()
 {
-    now_ = tail_ = Voice();
+    now_ = Voice();
+    for (Voice& v : tail_)
+        v = Voice();
     delay_ = phase_ = duration_ = point_ = 0.0;
     tap_ = sinceTap_ = 0;
     synced_ = frozen_ = false;
@@ -24,11 +26,15 @@ void Looper::reset()
 
 void Looper::leave(float fade)
 {
-    if (now_.level > 0.0f)
-    {
-        tail_ = now_;
-        tail_.slope = -now_.level / fade;
-    }
+    if (now_.level <= 0.0f)
+        return;
+    // Seeds close to each other or to the seam leave more than one behind.
+    Voice* v = tail_;
+    for (Voice& other : tail_)
+        if (other.level < v->level)
+            v = &other;
+    *v = now_;
+    v->slope = -now_.level / fade;
 }
 
 void Looper::playVoice(const Tape& tape, Voice& v, int at, int frames, float* l, float* r)
@@ -98,7 +104,8 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
         placeOf(tape, 0, a, now_.position, now_.phase);
         now_.step = static_cast<int32_t>((1.0 - (b - a) * (1.0 / kBlock)) * 65536.0);
         playVoice(tape, now_, 0, kBlock, l, r);
-        playVoice(tape, tail_, 0, kBlock, l, r);
+        for (Voice& v : tail_)
+            playVoice(tape, v, 0, kBlock, l, r);
         delay_ = to;
         phase_ = 0.0;
         duration_ = 0.0;
@@ -145,7 +152,8 @@ void Looper::render(const Tape& tape, bool frozen, bool clocked, float position,
         if (phase_ + step * n >= duration_)
             n = std::min(n, std::max(1, static_cast<int>((duration_ - phase_) / step + 0.999)));
         playVoice(tape, now_, at, n, l, r);
-        playVoice(tape, tail_, at, n, l, r);
+        for (Voice& v : tail_)
+            playVoice(tape, v, at, n, l, r);
         phase_ += step * n;
         at += n;
     }

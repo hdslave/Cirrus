@@ -8,24 +8,6 @@ namespace
 {
 constexpr int kM = Spectral::kHalf; // length of the complex transform
 
-// 1 / sqrt(x), to about four digits; and what lies one place before b, in a and b written one after the other.
-#if CIRRUS_NEON
-CIRRUS_INLINE F4 inverseRoot(F4 x)
-{
-    const float32x4_t e = vrsqrteq_f32(x.v);
-    return {vmulq_f32(e, vrsqrtsq_f32(vmulq_f32(x.v, e), e))};
-}
-CIRRUS_INLINE F4 behind(F4 a, F4 b) { return {vextq_f32(a.v, b.v, 3)}; }
-#else
-CIRRUS_INLINE F4 inverseRoot(F4 x)
-{
-    for (float& v : x.v)
-        v = 1.0f / std::sqrt(v);
-    return x;
-}
-CIRRUS_INLINE F4 behind(F4 a, F4 b) { return {{a.v[3], b.v[0], b.v[1], b.v[2]}}; }
-#endif
-
 enum Step
 {
     kLoad,
@@ -38,9 +20,9 @@ enum Step
     kGlitch,
     kQuantize,
     kTurn,
+    kLead,
     kPhases,
     kForm,
-    kHold,
     kPack,
     kInverse, // six passes
     kOverlap = kInverse + 6,
@@ -53,7 +35,7 @@ struct Share
     int parts, cost;
 };
 constexpr Share kShares[kEnd] = {{4, 3050}, {4, 2320}, {4, 2990}, {4, 2200}, {4, 2000}, {2, 3700}, {2, 2500}, {16, 2790},
-                                 {4, 2190}, {2, 2430}, {8, 2410}, {8, 1970}, {16, 4100}, {4, 510}, {4, 2450}, {4, 1200}, {8, 2970}, {4, 1950},
+                                 {4, 2190}, {2, 2430}, {8, 2410}, {8, 1970}, {16, 4100}, {4, 510}, {4, 2450}, {4, 1600}, {4, 1200}, {8, 2970},
                                  {16, 1920}, {4, 2320}, {4, 2990}, {4, 2200}, {4, 2000}, {2, 3700}, {2, 2500}, {8, 1960}};
 
 struct Float2
@@ -61,6 +43,15 @@ struct Float2
     F4 re, im;
 };
 CIRRUS_INLINE Float2 times(F4 ar, F4 ai, F4 br, F4 bi) { return {ar * br - ai * bi, ar * bi + ai * br}; }
+
+// Four dice are thrown side by side, all by the same rule. Started one throw apart they would show the same numbers one
+// after the other, and the next frame would show them again: this puts each somewhere else.
+uint32_t farFrom(uint32_t x)
+{
+    x = (x ^ x >> 16) * 0x85ebca6bu;
+    x = (x ^ x >> 13) * 0xc2b2ae35u;
+    return x ^ x >> 16;
+}
 
 // How far DENSITY, away from the middle, throws the phases about.
 int32_t scatterOf(float density)
@@ -154,6 +145,7 @@ void Spectral::reset()
         blank.store(kAllBlank, std::memory_order_release);
     at_ = frameAt_ = blocks_ = credit_ = begun_ = frames_ = 0;
     working_ = false;
+    side_[0].loudest = side_[1].loudest = 0.0f;
     random_.state = 0x51ec7a1u;
     glitchKind_ = 0;
     glitchAsked_ = false;
@@ -233,16 +225,16 @@ void Spectral::plan()
     if (! now_.glitch)
         glitchKind_ = static_cast<int>(random_.word() >> 30);
     for (uint32_t& x : dice_)
-        x = random_.word();
+        x = farFrom(random_.word());
     scatter_ = scatterOf(now_.density);
+    const bool moves = warps_ || shifts_, turns = now_.frozen ? moves || scatter_ == 0 : moves && frames_ > 0;
     int all = 0;
     for (int i = 0; i < kEnd; ++i)
     {
         parts_[i] = kShares[i].parts;
         cost_[i] = kShares[i].cost;
         if ((now_.frozen && i <= kKeep) || (i == kWarp && ! warps_) || (i == kShift && ! shifts_) || (i == kGlitch && ! now_.glitch) ||
-            (i == kTurn && (! (warps_ || shifts_) || (frames_ == 0 && ! now_.frozen))) ||
-            (i == kHold && (scatter_ > 0 || ! (now_.frozen || warps_ || shifts_))))
+            ((i == kTurn || i == kLead) && ! turns))
             parts_[i] = 0;
     }
     if (now_.density < 0.495f)
@@ -250,7 +242,7 @@ void Spectral::plan()
     if (ratio_ < 1.0f)
         cost_[kShift] = 5280;
     if (now_.texture <= 0.48f || now_.texture >= 0.52f)
-        cost_[kQuantize] = now_.texture < 0.5f ? 1710 : 3060;
+        cost_[kQuantize] = now_.texture < 0.5f ? 2400 : 3060;
     if (warps_)
         cost_[kTurn] = 4000;
     cost_[kPhases] += (scatter_ > 0 ? 850 : 0) + (now_.frozen ? 400 : 0);
@@ -331,11 +323,11 @@ void Spectral::work(Side& c, int step, int part, int parts)
     case kWarp: warp(levelA_, levelB_, low, high); break;
     case kShift: shift(levelB_, levelA_, low, high); break;
     case kGlitch: glitch(level_, part, low, high); break;
-    case kQuantize: quantize(level_, c.shown, low, high); break;
-    case kTurn: turnMoved(c, part * kTuned / parts, (part + 1) * kTuned / parts); break;
+    case kQuantize: quantize(c, level_, low, high); break;
+    case kTurn: turnOn(c, part * kTuned / parts, (part + 1) * kTuned / parts); break;
+    case kLead: lead(c, part * kTuned / parts, (part + 1) * kTuned / parts); break;
     case kPhases: setPhases(c, low, high); break;
     case kForm: toComplex(low, high); break;
-    case kHold: hold(part * kTuned / parts, (part + 1) * kTuned / parts); break;
     case kPack: toPacked(part * kM / parts, (part + 1) * kM / parts); break;
     case kOverlap: overlap(c, from, to); break;
     default:
@@ -785,14 +777,29 @@ CIRRUS_NOINLINE void Spectral::glitch(float* x, int part, int from, int to)
     }
 }
 
-CIRRUS_NOINLINE void Spectral::quantize(float* x, float* shown, int from, int to)
+// SHAPE. Below the middle the levels are rounded down to coarser and coarser steps, so the faint partials go. The steps are
+// a share of the loudest partial: the control does the same to a quiet sound as to a loud one, and never silences it.
+CIRRUS_NOINLINE void Spectral::quantize(Side& c, float* x, int from, int to)
 {
+    constexpr float kFull = kSize / 4;     // the level of a full sine
+    constexpr float kFade = 0.955f;        // half a second, by frames
+    constexpr float kFirstStep = 0.1212f;  // the loudest takes 8 1/4 steps, well away from the next
     const float texture = now_.texture;
-    if (texture <= 0.48f)
+    const bool coarse = texture <= 0.48f, bent = texture >= 0.52f;
+    if (from == 0)
+    {
+        F4 most = splat(0.0f);
+        if (coarse || bent)
+            for (int i = 0; i < kBins; i += 4)
+                most = vmax(most, load(x + i));
+        norm_ = peakOf(most);
+        c.loudest = coarse ? std::max(norm_, c.loudest * kFade) : 0.0f;
+    }
+    if (coarse)
     {
         const float a = texture * 2.0f;
-        const float down = 32768.0f * 0.5f * semitonesToRatio(-108.0f * (1.0f - a * a)) / static_cast<float>(kSize);
-        const float up = 1.0f / down;
+        const float up = std::max(c.loudest, 0.001f * kFull) * kFirstStep * semitonesToRatio(-108.0f * a * a);
+        const float down = 1.0f / up;
         for (int i = from; i < to; i += 4)
         {
 #if CIRRUS_NEON
@@ -804,25 +811,18 @@ CIRRUS_NOINLINE void Spectral::quantize(float* x, float* shown, int from, int to
 #endif
         }
     }
-    else if (texture >= 0.52f)
+    else if (bent)
     {
-        if (from == 0)
-        {
-            F4 most = splat(0.0f);
-            for (int i = 0; i < kBins; i += 4)
-                most = vmax(most, load(x + i));
-            norm_ = peakOf(most);
-        }
         const F4 inverse = splat(1.0f / (norm_ + 1e-9f)), n = splat(norm_), m = splat((texture - 0.52f) * 2.0f);
         const F4 one = splat(1.0f), four = splat(4.0f);
         for (int i = from; i < to; i += 4)
         {
             const F4 v = load(x + i) * inverse, u = one - v;
-            const F4 bent = four * v * u * u * u;
-            store(x + i, (v + (bent - v) * m) * n);
+            const F4 curved = four * v * u * u * u;
+            store(x + i, (v + (curved - v) * m) * n);
         }
     }
-    std::memcpy(shown + from, x + from, sizeof(float) * static_cast<size_t>(to - from));
+    std::memcpy(c.shown + from, x + from, sizeof(float) * static_cast<size_t>(to - from));
 }
 
 // A partial that was moved has to turn as fast as it sounds now. The level of partial i came from `place`, and what lay
@@ -889,9 +889,55 @@ CIRRUS_INLINE void addTurns(uint16_t* x, const uint16_t* turn, int n)
 }
 } // namespace
 
+void Spectral::turnOn(Side& c, int from, int to)
+{
+    if (warps_ || shifts_)
+        turnMoved(c, from, to);
+    else
+        addTurns(c.own + from, c.turn + from, to - from);
+}
+
+// A tone fills a few partials next to each other, and it only keeps its level while these have opposite phases, as the
+// window makes them. Those that were moved, or go on turning by themselves, begin anyhow and drift apart. So each follows
+// the louder one next to it, and the loudest, which knows best how fast the tone turns, leads them all within a few frames.
+CIRRUS_NOINLINE void Spectral::lead(Side& c, int from, int to)
+{
+#if CIRRUS_NEON
+    uint32x4_t last = from == 0 ? vdupq_n_u32(0) : vld1q_u32(reinterpret_cast<const uint32_t*>(level_ + from - 4));
+    uint16x4_t lastOwn = from == 0 ? vdup_n_u16(0) : vld1_u16(c.own + from - 4);
+    const uint16x4_t opposite = vdup_n_u16(0x8000);
+    for (int i = from; i < to; i += 4)
+    {
+        // Levels are never below zero, so their bits compare like the numbers do.
+        const uint32x4_t here = vld1q_u32(reinterpret_cast<const uint32_t*>(level_ + i));
+        const uint32x4_t below = vextq_u32(last, here, 3), above = vld1q_u32(reinterpret_cast<const uint32_t*>(level_ + i + 1));
+        const uint16x4_t down = vmovn_u32(vcgeq_u32(below, vmaxq_u32(here, above))), up = vmovn_u32(vcgtq_u32(above, here));
+        const uint16x4_t own = vld1_u16(c.own + i);
+        const uint16x4_t next = vbsl_u16(down, vext_u16(lastOwn, own, 3), vbsl_u16(up, vld1_u16(c.own + i + 1), own));
+        vst1_u16(c.own + i, veor_u16(next, vand_u16(vorr_u16(down, up), opposite)));
+        last = here;
+        lastOwn = own;
+    }
+#else
+    float below = from == 0 ? 0.0f : level_[from - 1];
+    uint16_t lastOwn = from == 0 ? uint16_t{0} : c.own[from - 1];
+    for (int i = from; i < to; ++i)
+    {
+        const float here = level_[i], above = level_[i + 1];
+        const uint16_t own = c.own[i];
+        if (below >= std::max(here, above))
+            c.own[i] = lastOwn ^ 0x8000;
+        else if (above > here)
+            c.own[i] = c.own[i + 1] ^ 0x8000;
+        below = here;
+        lastOwn = own;
+    }
+#endif
+}
+
 CIRRUS_NOINLINE void Spectral::setPhases(Side& c, int from, int to)
 {
-    // What turnMoved() did not do goes on turning as it did, or is as it came in.
+    // What turnOn() did not do goes on turning as it did, or is as it came in.
     const int rest = parts_[kTurn] > 0 ? clampInt(kTuned, from, to) : from;
     if (now_.frozen)
         addTurns(c.own + rest, c.turn + rest, to - rest);
@@ -943,29 +989,6 @@ CIRRUS_NOINLINE void Spectral::toComplex(int from, int to)
     if (to == kBins)
         for (int i = kBins; i < kM; ++i)
             br_[i] = bi_[i] = 0.0f;
-}
-
-// A tone fills a few partials next to each other, and it only stays even when these keep opposite phases, as the window
-// makes them. Those that were moved, or go on turning by themselves, lose that. So each takes the phase of itself less its
-// neighbours: the strong ones lead the weak ones along.
-CIRRUS_NOINLINE void Spectral::hold(int from, int to)
-{
-    F4 lastR = from == 0 ? splat(0.0f) : load(before_[0]), lastI = from == 0 ? splat(0.0f) : load(before_[1]);
-    const F4 least = splat(1e-20f);
-    for (int i = from; i < to; i += 4)
-    {
-        const F4 r = load(br_ + i), m = load(bi_ + i);
-        const F4 zr = r - behind(lastR, r) - load(br_ + i + 1), zi = m - behind(lastI, m) - load(bi_ + i + 1);
-        lastR = r;
-        lastI = m;
-        const F4 g = load(level_ + i) * inverseRoot(zr * zr + zi * zi + least);
-        store(br_ + i, zr * g);
-        store(bi_ + i, zi * g);
-    }
-    store(before_[0], lastR);
-    store(before_[1], lastI);
-    if (from == 0)
-        br_[0] = bi_[0] = 0.0f;
 }
 
 // Those to the packed transform of a real signal.

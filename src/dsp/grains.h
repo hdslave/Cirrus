@@ -33,7 +33,7 @@ struct Grain
     int32_t step = 65536;
     float ll = 0, lr = 0, rl = 0, rr = 0;
     float steal = 1.0f, stealStep = 0.0f;
-    float together = 0.0f; // its level without the note's, as far as it is in step with its neighbours
+    float share = 1.0f; // its level without the note's
     int remaining = 0;
     int kept = 0; // `remaining` while FREEZE holds it
     int done = 0; // frames of the current block already played
@@ -85,8 +85,6 @@ public:
     };
     void startShaped(const Context& c, const Trigger& t, const Shape& s, Random& random);
     void tick() { ++sinceStart_; }
-    // The level for this block, so that many grains in step are not much louder than a few.
-    float evenGain() const { return evenGain_; }
     void pass(int frames) { sinceStart_ += frames; }
 
     // --- the first module's grains ---
@@ -102,12 +100,14 @@ public:
     };
     void cloud(const Context& c, const Cloud& s, Random& random, Triggers& starts);
     // The level for this block, so that many grains are no louder than one.
-    float cloudGain() const { return cloudGain_; }
+    float cloudGain() const { return cloudGain_ * evenGain_; }
 
     void play(const Context& c, int until = kBlock);
     // Lets every grain fade out over `frames`.
     void fadeAll(const Context& c, int at, int frames);
-    void endBlock();
+    void endBlock(bool cloud);
+    // The level for this block, so that many grains in step are not much louder than a few.
+    float evenGain() const { return evenGain_; }
     // FREEZE: grains of the waves stay at the level they have, until new ones need their place.
     void hold();
     void release();
@@ -142,7 +142,7 @@ private:
     int sinceStart_ = 1;
     unsigned nextNote_ = 0;
 
-    float sizeHint_ = 0.0f, sinceCloud_ = 0.0f, cloudCount_ = 0.0f, cloudGain_ = 1.0f, inStep_ = 1.0f;
+    float sizeHint_ = 0.0f, sinceCloud_ = 0.0f, cloudCount_ = 0.0f, cloudGain_ = 1.0f;
     float together_ = 0.0f, evenGain_ = 1.0f;
 };
 

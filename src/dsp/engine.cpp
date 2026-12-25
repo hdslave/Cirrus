@@ -292,8 +292,9 @@ void Engine::silence()
     fallen_ = kBlock - 1 - at_;
     duck_ = wet_.now = voiceLevel_.now = 0.0f;
     // The input that still waits for its block belongs to what was cut off: high feedback would build it up again.
-    sourceLevel_ = 0.0f;
+    sourceLevel_ = heard_.now = 0.0f;
     deaf_ = true;
+    pulse_ = 0;
     if (! frozen_)
     {
         generation_.fetch_add(1, std::memory_order_acq_rel);
@@ -956,6 +957,7 @@ void Engine::block()
             wavesOn_ = ! wavesOn_;
             voice_.reset();
             noteLevel_ = waveLevel();
+            hushed_ = hushed_ && (wavesOn_ || frozen_); // a live input needs no key to be heard again
             grains_.fadeAll({&tape_, frozen_, back_[0], back_[1]}, 0, 4 * kBlock);
             sourceLevel_ = first_ ? 1.0f : 0.25f;
         }
@@ -964,7 +966,8 @@ void Engine::block()
     }
     else
         sourceLevel_ = std::min(sourceLevel_ + 0.25f, 1.0f);
-    if (deaf_)
+    const bool deaf = deaf_;
+    if (deaf)
         sourceLevel_ = 0.0f;
     deaf_ = false;
     const bool waves = wavesOn_;
@@ -1131,7 +1134,7 @@ void Engine::block()
             }
         grains_.pass(kBlock - last);
         grains_.play(context);
-        grains_.endBlock();
+        grains_.endBlock(false);
         evenOut(grains_.evenGain());
     }
     else if (delaying)
@@ -1162,7 +1165,7 @@ void Engine::block()
                 grains_.cloud(context, {time, size, pitch, overlap, shape < 0.75f ? shape * 1.3333f : 1.0f, now_.spread, regular,
                                         first >= 0, std::max(first, 0), semitones, levels, held}, random_, starts);
             grains_.play(context);
-            grains_.endBlock();
+            grains_.endBlock(true);
             evenOut(grains_.cloudGain());
         }
         else if (mode_ == kStretch)
@@ -1230,7 +1233,7 @@ void Engine::block()
         bendPeaks(ol, orr);
 
     // --- reverb: of everything that is heard, the dry sound included ---
-    const Ramp::Line heard = heard_.to(waves ? 0.0f : v.heard), direct = direct_.to(v.direct);
+    const Ramp::Line heard = heard_.to(waves || deaf ? 0.0f : v.heard), direct = direct_.to(v.direct);
     if (v.send > 0.0f || ! reverb_.sleeping())
     {
         alignas(16) float xl[kBlock], xr[kBlock], el[kBlock], er[kBlock];
@@ -1259,16 +1262,6 @@ void Engine::block()
             bendPeaks(ol, orr); // low sounds build up in the reverb
     }
     dryLine_ = dry_.to(v.dry);
-    if (fallen_ < kFall) // the end of what a choke cut off
-    {
-        for (int k = 0; k < kBlock; ++k)
-        {
-            const float g = smoothStep(std::max(1.0f - static_cast<float>(fallen_ + 1 + k) * (1.0f / kFall), 0.0f));
-            ol[k] += fall_[0] * g;
-            orr[k] += fall_[1] * g;
-        }
-        fallen_ += kBlock;
-    }
 
     // --- R OUT: TRIGGER ---
     monoLine_ = mono_.to(c.triggerOut ? 1.0f : 0.0f);
@@ -1290,6 +1283,16 @@ void Engine::block()
             pulse_ -= pulse_ > 0;
         }
         pulseGap_ = std::min(pulseGap_, 1 << 24);
+    }
+    if (fallen_ < kFall) // the end of what a choke cut off
+    {
+        for (int k = 0; k < kBlock; ++k)
+        {
+            const float g = smoothStep(std::max(1.0f - static_cast<float>(fallen_ + 1 + k) * (1.0f / kFall), 0.0f));
+            ol[k] += fall_[0] * g;
+            orr[k] += fall_[1] * g;
+        }
+        fallen_ += kBlock;
     }
 
     const float outputPeak = peakOfBlock(ol, orr);
