@@ -109,18 +109,25 @@ CIRRUS_INLINE void crossBlocks(float* x, const float* y, float from, float to)
     }
 }
 
-// Takes the click out of a sound that goes on somewhere else: what is missing at the seam is added and then fades away.
-class Seam
+// The end of a sound that stops or goes on somewhere else: what was heard last, backwards, while it fades. That keeps its
+// pitch. A held level would thump under a bright sound, and a cut would click.
+class Ending
 {
 public:
-    void reset() { *this = Seam(); }
-    // `breaks`: this block does not follow from the one before.
-    void process(float* l, float* r, bool breaks);
+    static constexpr int kFrames = 4 * kBlock; // 3 ms
+    void reset() { *this = Ending(); }
+    // Every block that is heard.
+    void keep(const float* l, const float* r);
+    // The sound ends after n frames of this block, which is not kept yet.
+    void begin(const float* l, const float* r, int n);
+    bool sounds() const { return done_ < kFrames; }
+    // Adds the next frames of it. `over`: what is in l and r already comes up meanwhile.
+    void process(float* l, float* r, int frames, bool over);
 
 private:
-    static constexpr float kStep = 1.0f / (8 * kBlock);
-    float last_[2] = {}, before_[2] = {}, gap_[2] = {};
-    float left_ = 0.0f; // 1 .. 0 while it fades
+    alignas(16) float past_[2][kFrames] = {}, back_[2][kFrames + kPad] = {};
+    float bend_[2] = {}, bendStep_ = 1.0f;
+    int block_ = 0, done_ = kFrames;
 };
 
 // Numbers so small that they only cost time become 0.

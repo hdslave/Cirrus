@@ -17,7 +17,7 @@ struct GrainEnvelope
     Stage stage = kDone;
     bool steepFall = false; // falls as t^4 rather than in a straight line
     float phase = 0.0f, smooth = 0.0f, last = 0.0f;
-    float length[3] = {}, step[3] = {};
+    float length[3] = {}, step[3] = {}, bell[3] = {}; // bell: how far a stage is from a straight line, 0 .. 1
 
     void set(float rise, float hold, float fall);
     // Writes the envelope for `n` frames and 0 up to the next multiple of 4; returns how many frames sound.
@@ -115,6 +115,7 @@ public:
 private:
     void playGrain(Grain& g, const Context& c, int until);
     void fadeOut(Grain& g, const Context& c, int at, int frames);
+    void putAside(const Grain& g);
     void sortAfterStart(const Context& c, int at, bool single);
     static void pan(Grain& g, bool stereo, float pan, float gain);
 

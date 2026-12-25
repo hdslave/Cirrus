@@ -76,7 +76,7 @@ private:
     ShiftWindow shift_;
     float ratio_ = 1.0f;
     float shifted_ = 0.0f, shiftSlope_ = 0.0f; // how much of the sound is shifted: before this block, and its change a frame
-    Seam seam_;
+    Ending ending_;
     RandomWalk timeWalk_, shapeWalk_;
     float wobble_ = 0.0f;
     float densityHeld_ = 0.0f, fmHeld_ = 0.0f, sliceHeld_ = 0.0f;

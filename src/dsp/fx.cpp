@@ -293,34 +293,62 @@ void ShiftWindow::move(float ratio, float window)
     }
 }
 
-CIRRUS_NOINLINE void Seam::process(float* l, float* r, bool breaks)
+CIRRUS_NOINLINE void Ending::keep(const float* l, const float* r)
 {
-    float* const side[2] = {l, r};
-    if (breaks)
+    for (int k = 0; k < kBlock; k += 4)
     {
-        for (int c = 0; c < 2; ++c)
-            gap_[c] = clampf(2.0f * last_[c] - before_[c] - side[c][0], -4.0f, 4.0f);
-        left_ = 1.0f;
+        store(past_[0] + block_ * kBlock + k, load(l + k));
+        store(past_[1] + block_ * kBlock + k, load(r + k));
     }
-    if (left_ > 0.0f)
-    {
-        F4 t = ramp4(left_, -kStep);
-        const F4 dt = splat(-4.0f * kStep), two = splat(2.0f), three = splat(3.0f);
-        const F4 gl = splat(gap_[0]), gr = splat(gap_[1]);
-        for (int k = 0; k < kBlock; k += 4)
-        {
-            const F4 w = t * t * (three - two * t);
-            store(l + k, load(l + k) + gl * w);
-            store(r + k, load(r + k) + gr * w);
-            t = t + dt;
-        }
-        left_ = std::max(left_ - kStep * kBlock, 0.0f);
-    }
+    block_ = (block_ + 1) % (kFrames / kBlock);
+}
+
+void Ending::begin(const float* l, const float* r, int n)
+{
+    constexpr float kFarthest = 0.2f, kLeast = 1.0f / (2 * kBlock);
+    constexpr float kLow = 0.21f; // the bend of a 1.5 kHz sine against its slope
+    bendStep_ = kLeast;
     for (int c = 0; c < 2; ++c)
     {
-        last_[c] = side[c][kBlock - 1];
-        before_[c] = side[c][kBlock - 2];
+        const float* const now = c == 0 ? l : r;
+        float* const back = back_[c];
+        for (int k = 0; k < n; ++k)
+            back[k] = now[n - 1 - k];
+        for (int k = n; k < kFrames; ++k)
+            back[k] = past_[c][(block_ * kBlock + kFrames - 1 - (k - n)) % kFrames];
+        // Backwards means a corner, which ticks on a low sound. There the way it was going is added and dies away. It moves
+        // the wave by 4/27 of its slope and length at most, so a steep one has to be short. A bright sound hides the corner.
+        float steep = 1e-9f, bent = 0.0f;
+        for (int k = 0; k < 16; ++k)
+        {
+            steep += std::fabs(back[k] - back[k + 1]);
+            bent += std::fabs(back[k] - 2.0f * back[k + 1] + back[k + 2]);
+        }
+        const float low = clamp01(2.0f - bent / (steep * kLow));
+        bend_[c] = clampf(2.0f * low * (back[0] - back[1]), -1.0f, 1.0f);
+        bendStep_ = std::max(bendStep_, std::fabs(bend_[c]) * (4.0f / (27.0f * kFarthest)));
     }
+    done_ = 0;
+}
+
+CIRRUS_NOINLINE void Ending::process(float* l, float* r, int frames, bool over)
+{
+    const F4 zero = splat(0.0f), one = splat(1.0f), two = splat(2.0f), three = splat(3.0f), four = splat(4.0f);
+    const F4 step = splat(1.0f / kFrames), bendStep = splat(bendStep_), bl = splat(bend_[0]), br = splat(bend_[1]);
+    F4 at = ramp4(static_cast<float>(done_ + 1), 1.0f);
+    const int most = std::min(frames, kFrames - done_);
+    const float* const backL = back_[0] + done_ + 1;
+    const float* const backR = back_[1] + done_ + 1;
+    for (int k = 0; k < most; k += 4)
+    {
+        const F4 t = vmax(one - at * step, zero), w = t * t * (three - two * t);
+        const F4 u = vmax(one - at * bendStep, zero), bend = at * u * u;
+        const F4 rest = over ? one - w : one;
+        store(l + k, load(l + k) * rest + load(backL + k) * w + bl * bend);
+        store(r + k, load(r + k) * rest + load(backR + k) * w + br * bend);
+        at = at + four;
+    }
+    done_ += most;
 }
 
 void PitchShifter::init(float sampleRate, int16_t* memory)

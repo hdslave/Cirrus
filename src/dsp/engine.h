@@ -259,9 +259,7 @@ private:
     float lowMix_ = 0.0f, highMix_ = 0.0f;     // how much of them is heard
     float sourceLevel_ = 1.0f; // the source fades out before it changes
     float duck_ = 0.0f;        // 0 .. 1, the wet sound's level around changes
-    float fall_[2] = {};       // where the output stood at a choke
-    static constexpr int kFall = 96;
-    int fallen_ = kFall;       // frames since then
+    Ending ending_; // of what a choke cuts off
     float crossing_ = -1.5f;   // GRAIN: seconds into the delay part (above 0) or away from it
     bool wasDelay_ = false, wavesOn_ = false;
     bool frozen_ = false;

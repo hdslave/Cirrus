@@ -137,8 +137,8 @@ docker run --rm -v "$PWD":/work -w /work sp16-toolchain:v2-gcc13 cmake --build b
 ```
 
 `cirrus-plugin-test <plug-in> --render FOLDER` writes a WAV of every preset, and `--shots FOLDER` pictures of the panel.
-`cirrus-quality` measures noise, distortion, images and folding in every character, and the clicks that each control makes
-when it is switched while a tone plays. It fails above its limits. Both test programs take `--part I N` and
+`cirrus-quality` measures noise, distortion, images and folding in every character, and the clicks and thumps that each
+control makes when it is switched while a tone plays. It fails above its limits. Both test programs take `--part I N` and
 `cirrus-quality` the name of a part, so that parts can run side by side.
 
 ## Cost

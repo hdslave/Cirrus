@@ -136,15 +136,22 @@ long, and by a glide when it is short. A loop is shorter than the recording by t
 filters and all levels move a little in every block. SEED in SPECTRAL and SIZE fully up there still cut hard. That is what
 those two do.
 
-A choke silences everything at once, reverb included, with a fade of 2 ms. After it a live input is heard again. It forgets the recording unless FREEZE is
-on, and the up to 31 frames of input that wait for their block, which high feedback would build up again. On an instrument
-track, a frozen recording then stays silent until the next note.
+What a choke, or FREEZE in DELAY, breaks off cannot fade by itself: its echoes are gone. So the last 3 ms are played
+backwards while they fade. That keeps the pitch. A level that is held and let go instead would thump under a hi-hat. Playing
+backwards puts a corner into a low sound, so there the way the wave was going is added for a moment.
+
+Short edges of grains, echoes and slices are round, not straight, at the same speed. A grain that has to go because the
+next hit comes sooner than the last one did ends within 3 ms in one of 8 spare places.
+
+A choke silences everything at once, reverb included, within 3 ms. After it a live input is heard again. It forgets the
+recording unless FREEZE is on, and the up to 31 frames of input that wait for their block, which high feedback would build
+up again. On an instrument track, a frozen recording then stays silent until the next note.
 
 After a reset the engine sounds bit for bit like a new one. No reset clears a large memory: what is older than the reset is
 known not to count, and the reverb and the diffusion wipe what is stale just before they read it for the first time.
 
 `cirrus-quality clicks` switches every control 6 seconds long in every mode, at three pitches and frozen, and measures what
-that adds above 6 kHz to a bass tone.
+that adds above 6 kHz to a bass tone. `cirrus-quality thumps` measures what the same changes add below 600 Hz to high tones.
 
 ## Even cost
 
@@ -161,8 +168,7 @@ A dropout comes from one block that takes too long, so no block may do much more
 DriftOS saves the whole state of a plug-in, and looks through the plug-ins of all 16 tracks, whenever a plug-in says that
 its state has changed. So it says so once for each control, when a drag on the panel ends, and never while it only plays.
 Recordings are packed without loss, once for each FREEZE and not for each save, and one that was loaded is not packed
-again. With the page closed there are no redraws,
-and in silence no calls at all. `tests/plugin_test.cpp` counts the calls.
+again. With the page closed there are no redraws, and in silence no calls at all. `tests/plugin_test.cpp` counts the calls.
 
 ## Rest
 

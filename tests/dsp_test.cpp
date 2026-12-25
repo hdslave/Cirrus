@@ -1497,6 +1497,128 @@ void testQuickMoves()
     }
 }
 
+// The largest corner in a wave: what is left of it when everything smooth is taken out.
+double corner(const std::vector<float>& x, size_t from = 0)
+{
+    double most = 0.0;
+    for (size_t i = from; i + 4 < x.size(); ++i)
+        most = std::max(most, std::fabs(static_cast<double>(x[i]) - 4.0 * x[i + 1] + 6.0 * x[i + 2] - 4.0 * x[i + 3] + x[i + 4]));
+    return most;
+}
+
+// What a switch cuts off ends softly: no low thump under a bright sound, no corner in a low one.
+void testSoftEnds()
+{
+    const auto bright = [](long i) { return static_cast<float>(0.4 * std::sin(6.283185307 * 5200 * static_cast<double>(i) / kRate) + 0.3 * std::sin(6.283185307 * 7900 * static_cast<double>(i) / kRate)); };
+    const auto soft = [](long i) {
+        double x = 0.0;
+        for (const double hertz : {65.4, 98.0, 130.8})
+            x += 0.05 * std::sin(6.283185307 * hertz * static_cast<double>(i) / kRate);
+        return static_cast<float>(x);
+    };
+    for (int what = 0; what < 2; ++what)
+        for (int mode = 0; mode < kModes; ++mode)
+        {
+            Controls c;
+            c.mode = mode;
+            c.mix = 1.0f;
+            c.reverb = 0.0f;
+            c.density = 0.8f;
+            c.time = 0.1f;
+            c.size = 0.6f;
+            c.shape = 0.3f;
+            c.length = kSeconds1;
+            Rig e(c);
+            long at = 0;
+            playOn(*e, bright, at, 88200);
+            double low[3] = {}, most = 0.0;
+            for (int i = 0; i < 16; ++i)
+            {
+                if (what == 0)
+                    e->controls.freeze = (i & 1) == 0;
+                else if ((i & 1) == 0)
+                    e->silence();
+                for (const float x : playOn(*e, bright, at, 5000 + 7 * i).l)
+                {
+                    double y = x;
+                    for (double& v : low)
+                        y = v += 0.0819 * (y - v); // 600 Hz
+                    most = std::max(most, std::fabs(y));
+                }
+            }
+            check(decibels(most) < -20.0, std::string(kModeNames[mode]) + (what == 0 ? ": FREEZE" : ": a choke") + f(" thumps under a bright sound, %.1f dB", decibels(most)));
+        }
+
+    // FREEZE on and off, and the seams of what it repeats.
+    for (float shape : {0.0f, 1.0f})
+    {
+        Controls c;
+        c.mode = kDelay;
+        c.mix = 1.0f;
+        c.reverb = c.time = 0.0f;
+        c.density = 0.8f;
+        c.shape = shape;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, soft, at, 88200);
+        double most = 0.0;
+        for (int i = 0; i < 16; ++i)
+        {
+            e->controls.freeze = (i & 1) == 0;
+            most = std::max(most, corner(playOn(*e, soft, at, 11025).l));
+        }
+        check(most < 0.004, f("delay, SHAPE %.0f: FREEZE leaves a corner of %.4f", shape, most));
+    }
+
+    // Grains that FREEZE left close to the record head go on at the level they had.
+    {
+        Controls c;
+        c.mix = 1.0f;
+        c.reverb = 0.0f;
+        c.length = kSeconds1;
+        c.density = 0.81f;
+        c.time = 0.08f;
+        c.size = 0.65f;
+        c.shape = 1.0f;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, soft, at, 66000);
+        double most = 0.0;
+        for (int i = 0; i < 60; ++i)
+        {
+            e->controls.freeze = i & 1;
+            most = std::max(most, corner(playOn(*e, soft, at, 3500 + 13 * i).l));
+        }
+        check(most < 0.006, f("grain: FREEZE leaves a corner of %.4f", most));
+    }
+
+    // A roll whose hits come closer together: a grain that has to go for the next one is not cut.
+    {
+        Controls c;
+        c.mix = 1.0f;
+        c.reverb = 0.0f;
+        c.trigger = kHand;
+        c.density = 1.0f;
+        c.size = 0.8f;
+        c.shape = 0.6f;
+        Rig e(c);
+        e->route(kRouteInstrument);
+        long at = 0;
+        playOn(*e, soft, at, 66000);
+        Random random;
+        double most = 0.0;
+        for (int i = 0; i < 1500; ++i)
+        {
+            const int gap = 2 + static_cast<int>(200.0f * random.unit());
+            e->noteOn(60, 0.8f);
+            most = std::max(most, corner(playOn(*e, soft, at, gap / 2).l));
+            e->noteOff(60);
+            most = std::max(most, corner(playOn(*e, soft, at, gap - gap / 2).l));
+        }
+        check(most < 0.02, f("grain: a fast roll leaves a corner of %.4f", most));
+    }
+}
+
 // A sound that gets loud is turned down without a corner in its wave, which would tick.
 void testSoftCeiling()
 {
@@ -2097,7 +2219,7 @@ int main(int argc, char** argv)
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
         testRest, testNotesOnlyPlay, testEvenGrains, testGrainsKeepLevel, testMovedSpectrum, testSpectrumNeverMute, testQuickMoves,
-        testChokeEnds, testSoftCeiling, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
+        testChokeEnds, testSoftEnds, testSoftCeiling, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())

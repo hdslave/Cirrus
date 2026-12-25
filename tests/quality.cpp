@@ -2,7 +2,7 @@
 //
 // Measures the sound: noise, distortion, headroom, frequency response, images of transposed sound, and clicks when
 // something is switched while it plays. Prints tables; tests/dsp_test.cpp holds the limits.
-//   cirrus-quality [tape|play|modes|level|clicks]
+//   cirrus-quality [tape|play|modes|level|clicks|clicks-up|clicks-down|clicks-frozen|thumps]
 #include "dsp/engine.h"
 
 #include <cmath>
@@ -92,14 +92,25 @@ Rig::Source sine(double m, double level)
     };
 }
 
+Rig::Source both(Rig::Source p, Rig::Source q)
+{
+    return [p, q](int64_t i, float& a, float& b) {
+        float c = 0.0f, d = 0.0f;
+        p(i, a, b);
+        q(i, c, d);
+        a += c;
+        b += d;
+    };
+}
+
 const char* const kModeName[kModes] = {"grain", "delay", "swarm", "stretch", "loop", "spectral"};
 const char* const kCharacterName[kCharacters] = {"clean", "cold", "tape", "worn"};
 
-// Six poles at 6 kHz: enough to tell a click from a slope, and hiss from sound.
-template <bool high> std::vector<double> band(const std::vector<float>& x)
+// Six poles, at 6 kHz: enough to tell a click from a slope, and hiss from sound.
+template <bool high> std::vector<double> band(const std::vector<float>& x, double hertz = 6000.0)
 {
     std::vector<double> y(x.begin(), x.end());
-    const double k = std::tan(kPi2 / 2.0 * 6000.0 / kRate);
+    const double k = std::tan(kPi2 / 2.0 * hertz / kRate);
     for (double q : {0.5176, 0.7071, 1.9319})
     {
         const double n = 1.0 / (1.0 + k / q + k * k);
@@ -307,7 +318,8 @@ void modes()
 
 // Clicks: the largest sample above 6 kHz while something is switched, against the largest before. At the recorded pitch and
 // transposed: some players and the pitch shifter only work then.
-void clicks(float pitch, bool frozen = false)
+// `bright`: two high tones go in instead, and what counts is the low end: a level that jumps thumps there.
+void clicks(float pitch, bool frozen = false, bool bright = false)
 {
     struct Change
     {
@@ -351,7 +363,10 @@ void clicks(float pitch, bool frozen = false)
         {"song start", [](Engine& e, int i) { e.controls.trigger = kClock; e.song({0.0, 2.0 / 44100.0, (i & 1) == 0}); }, 22050},
         {"mode", [](Engine& e, int i) { e.controls.mode = (e.controls.mode + 1) % kModes; (void) i; }, 22050},
     };
-    std::printf("Clicks: the largest sample above 6 kHz in dBFS (a 100 Hz sine at -12 dB, all wet, PITCH %+.0f%s)\n%-14s", static_cast<double>(pitch), frozen ? ", FREEZE" : "", "");
+    std::printf("%s, all wet, PITCH %+.0f%s\n%-14s",
+                bright ? "Thumps: the largest sample below 600 Hz in dBFS (5.2 and 7.9 kHz at -6 dB together)"
+                       : "Clicks: the largest sample above 6 kHz in dBFS (a 100 Hz sine at -12 dB)",
+                static_cast<double>(pitch), frozen ? ", FREEZE" : "", "");
     for (const char* m : kModeName)
         std::printf(" %8s", m);
     std::printf("\n");
@@ -364,7 +379,7 @@ void clicks(float pitch, bool frozen = false)
         std::printf("%-14s", c.name);
         for (int mode = 0; mode < kModes; ++mode)
         {
-            Rig rig(sine(74, toLevel(-12.0)));
+            Rig rig(bright ? both(sine(3863, 0.25), sine(5869, 0.25)) : sine(74, toLevel(-12.0)));
             rig.engine->controls.mode = mode;
             rig.engine->controls.pitch = pitch;
             rig.run(3 * 44100);
@@ -376,7 +391,7 @@ void clicks(float pitch, bool frozen = false)
                 c.set(*rig.engine, i);
                 rig.run(c.every);
             }
-            const std::vector<double> y = band<true>(rig.l);
+            const std::vector<double> y = bright ? band<false>(rig.l, 600.0) : band<true>(rig.l);
             double most = 0.0;
             for (size_t i = from; i < y.size(); ++i)
                 most = std::max(most, std::fabs(y[i]));
@@ -384,8 +399,10 @@ void clicks(float pitch, bool frozen = false)
             // SPECTRAL's glitches and its warp do put the sine up there, and GRAIN then plays the bright built-in wave it recorded.
             const bool wild = (mode == kSpectral && (std::strcmp(c.name, "seed") == 0 || std::strcmp(c.name, "song start") == 0 || std::strcmp(c.name, "grain-delay") == 0)) ||
                               (mode == kGrain && pitch > 0.0f && std::strcmp(c.name, "source") == 0);
-            if (! wild)
-                atMost(20.0 * std::log10(std::max(most, 1e-9)), -45.0, c.name);
+            // The built-in waves have a low end of their own, and in LOOP a tone sweeps down through nothing while TIME glides.
+            const bool low = std::strcmp(c.name, "source") == 0 || (mode == kLoop && std::strstr(c.name, "time") != nullptr);
+            if (! wild && ! (bright && low))
+                atMost(20.0 * std::log10(std::max(most, 1e-9)), bright ? -25.0 : -45.0, c.name);
             if (where == c.name) // the worst of each step: which one, frames after it, dBFS
                 for (int i = 0; from + static_cast<size_t>(i * c.every) < y.size(); ++i)
                 {
@@ -412,7 +429,8 @@ int main(int argc, char** argv)
         const char* name;
         void (*run)();
     } all[] = {{"tape", tape}, {"play", playing}, {"modes", modes}, {"level", level}, {"clicks", [] { clicks(0.0f); }},
-               {"clicks-up", [] { clicks(5.0f); }}, {"clicks-down", [] { clicks(-7.0f); }}, {"clicks-frozen", [] { clicks(0.0f, true); }}};
+               {"clicks-up", [] { clicks(5.0f); }}, {"clicks-down", [] { clicks(-7.0f); }}, {"clicks-frozen", [] { clicks(0.0f, true); }},
+               {"thumps", [] { clicks(0.0f, false, true); }}};
     for (const auto& a : all)
         if (what.empty() || what == a.name)
         {

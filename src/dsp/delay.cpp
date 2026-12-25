@@ -36,6 +36,8 @@ constexpr Curve kCurve;
 
 // The sharpest edge SHAPE gives an echo: 1.5 ms, and a twentieth of a very short one. Sharper is a click on a low sound.
 constexpr float kEdge = 64.0f, kEdgePart = 0.05f;
+// So are the corners of a short edge, in frames: up to kRound they are round, from twice that on the edge is a straight line.
+constexpr float kRound = 512.0f;
 
 inline float holdOn(float& held, float x, float width)
 {
@@ -52,11 +54,26 @@ CIRRUS_NOINLINE void triangle(float* out, int n, float phase, float step, float 
                               float edge)
 {
     const float least = std::min(kEdge * step, kEdgePart);
-    const float up = edge / std::max(peak, least), down = edge / std::max(1.0f - peak, least);
+    const float steepest = 1.0f / least;
+    const float up = std::min(edge / std::max(peak, least), steepest), down = std::min(edge / std::max(1.0f - peak, least), steepest);
     F4 rising = ramp4(phase * up, step * up);
     F4 falling = ramp4((1.0f - phase) * down, -step * down);
     const F4 dr = splat(4.0f * step * up), df = splat(-4.0f * step * down);
     const F4 one = splat(1.0f), zero = splat(0.0f), m = splat(mix), base = splat(floorLevel);
+    const float roundUp = clamp01(2.0f - 1.0f / (step * up * kRound)), roundDown = clamp01(2.0f - 1.0f / (step * down * kRound));
+    if (roundUp + roundDown > 0.0f)
+    {
+        const F4 ru = splat(roundUp), rd = splat(roundDown), two = splat(2.0f), three = splat(3.0f);
+        for (int k = 0; k < n; k += 4)
+        {
+            const F4 a = vmax(vmin(rising, one), zero), b = vmax(vmin(falling, one), zero);
+            const F4 sa = a + (a * a * (three - two * a) - a) * ru, sb = b + (b * b * (three - two * b) - b) * rd;
+            store(out + k, base + vmin(sa, sb) * m);
+            rising = rising + dr;
+            falling = falling + df;
+        }
+        return;
+    }
     for (int k = 0; k < n; k += 4)
     {
         store(out + k, base + vmax(vmin(vmin(rising, falling), one), zero) * m);
@@ -118,7 +135,7 @@ void Delay::reset()
     filter_[1].reset();
     filterMix_ = 0.0f;
     shifted_ = shiftSlope_ = 0.0f;
-    seam_.reset();
+    ending_.reset();
     clock_.fade = clock_.fadeFrom = 1.0f;
     frozen_ = false;
     fresh_ = true;
@@ -285,7 +302,11 @@ void Delay::render(const Tape& tape, const Settings& s, Random& random, float* l
         renderTaps(tape, ratios, gains, multiplier_, shape_, wetL, wetR, starts);
     }
     shifted_ = clamp01(shifted_ + change);
-    seam_.process(wetL, wetR, s.frozen != frozen_ && ! fresh_);
+    if (s.frozen != frozen_ && ! fresh_)
+        ending_.begin(wetL, wetR, 0);
+    if (ending_.sounds())
+        ending_.process(wetL, wetR, kBlock, true);
+    ending_.keep(wetL, wetR);
     frozen_ = s.frozen;
     fresh_ = false;
 

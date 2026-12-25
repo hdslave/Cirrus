@@ -282,14 +282,11 @@ void Engine::silence()
     voice_.reset();
     // What a key started stays silent until the next one, FREEZE or not. A track's effect gets no keys and plays on.
     hushed_ = (frozen_ && (route_ == kRouteInstrument || noteSeen_)) || (wavesOn_ && wavesNeedNotes());
-    // The output comes down from where it stands, in two milliseconds, and what else waits in the block is dropped.
-    for (int c = 0; c < 2; ++c)
-    {
-        fall_[c] = out_[c][at_];
-        for (int k = at_ + 1; k < kBlock; ++k)
-            out_[c][k] = fall_[c] * smoothStep(1.0f - static_cast<float>(k - at_) * (1.0f / kFall));
-    }
-    fallen_ = kBlock - 1 - at_;
+    // The output comes down in three milliseconds, and what else waits in the block is dropped.
+    ending_.begin(out_[0], out_[1], at_ + 1);
+    for (float* o : out_)
+        std::memset(o + at_ + 1, 0, sizeof(float) * static_cast<size_t>(kBlock + kPad - 1 - at_));
+    ending_.process(out_[0] + at_ + 1, out_[1] + at_ + 1, kBlock - 1 - at_, false);
     duck_ = wet_.now = voiceLevel_.now = 0.0f;
     // The input that still waits for its block belongs to what was cut off: high feedback would build it up again.
     sourceLevel_ = heard_.now = 0.0f;
@@ -1204,6 +1201,7 @@ void Engine::block()
     const Ramp::Line w = wet_.to(wetTarget);
     float* const ol = out_[0];
     float* const orr = out_[1];
+    ending_.keep(ol, orr);
     {
         F4 g = ramp4(w.at(1), w.step);
         const F4 dg = splat(4.0f * w.step);
@@ -1284,16 +1282,8 @@ void Engine::block()
         }
         pulseGap_ = std::min(pulseGap_, 1 << 24);
     }
-    if (fallen_ < kFall) // the end of what a choke cut off
-    {
-        for (int k = 0; k < kBlock; ++k)
-        {
-            const float g = smoothStep(std::max(1.0f - static_cast<float>(fallen_ + 1 + k) * (1.0f / kFall), 0.0f));
-            ol[k] += fall_[0] * g;
-            orr[k] += fall_[1] * g;
-        }
-        fallen_ += kBlock;
-    }
+    if (ending_.sounds())
+        ending_.process(ol, orr, kBlock, false);
 
     const float outputPeak = peakOfBlock(ol, orr);
     // With MIX all the way down, echoes still go round and may be turned up again.

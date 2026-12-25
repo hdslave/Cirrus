@@ -22,6 +22,8 @@ CIRRUS_NOINLINE void polynomial(float* out, int n, float t, float dt, const floa
     }
 }
 
+constexpr float kRound = 256.0f; // frames
+
 // How loud grains together may get, against a single one: what is well above comes down to this.
 constexpr float kLoudest = 0.75f, kLoudestCloud = 1.0f;
 } // namespace
@@ -32,7 +34,11 @@ void GrainEnvelope::set(float rise, float hold, float fall)
     length[kHold] = hold;
     length[kFall] = fall;
     for (int i = 0; i < 3; ++i)
+    {
         step[i] = 1.0f / length[i];
+        // Short edges are round: the corners of a straight one tick under a low sound. That takes nothing from their speed.
+        bell[i] = std::max(smooth, clamp01(2.0f - length[i] * (1.0f / kRound)));
+    }
     stage = kRise;
     phase = 0.0f;
 }
@@ -51,7 +57,7 @@ int GrainEnvelope::render(float* out, int n)
             m = std::min(m, std::max(1, static_cast<int>((1.0f - phase) * length[stage] + 0.999f)));
             ends = phase + s * static_cast<float>(m) >= 0.99999f;
         }
-        const float q = smooth, p = 1.0f - q;
+        const float q = bell[stage], p = 1.0f - q;
         if (stage == kRise)
         {
             const float c[5] = {0.0f, p, 3.0f * q, -2.0f * q, 0.0f};
@@ -185,6 +191,7 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
 
     Grain& g = grains_[order_[0]];
     playGrain(g, c, t.frame);
+    putAside(g);
     g.done = t.frame;
     g.wave = s.waves;
     g.share = amplitude;
@@ -239,6 +246,21 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
     settle(g);
 
     sortAfterStart(c, t.frame, s.single);
+}
+
+// A start that comes sooner than the last one did finds the grain it replaces still sounding. That one ends within 3 ms in
+// one of the places the shaped grains do not use.
+void GrainPool::putAside(const Grain& g)
+{
+    constexpr int kFade = 128;
+    const uint64_t free = ~live_ & (((uint64_t{1} << kMost) - 1) & ~((uint64_t{1} << kShaped) - 1));
+    if (! g.active() || g.envelope.last * g.steal < 1e-4f || free == 0)
+        return;
+    Grain& aside = grains_[__builtin_ctzll(free)];
+    aside = g;
+    aside.stealStep = std::max(aside.stealStep, aside.steal * (1.0f / kFade));
+    aside.remaining = kFade;
+    settle(aside);
 }
 
 // Lines the grains up so that the next one to be replaced is nearly over by the time it is needed.
@@ -427,9 +449,10 @@ void GrainPool::playGrain(Grain& g, const Context& c, int until)
     else
     {
         const Tape& tape = *c.tape;
-        // How far the grain is behind the frame that sounds, now and at the end of this stretch.
+        // How far the grain is behind the frame that sounds, now and at the end of this stretch. FREEZE stops the record head
+        // where the next block would begin: measured from there, the distance goes on without a jump when it comes and goes.
         const int moving = c.frozen ? 0 : 1;
-        int behind = tape.head - 2 + Tape::kLag + moving * g.done - g.position;
+        int behind = tape.head - 2 + Tape::kLag + (c.frozen ? kBlock : g.done) - g.position;
         const int size = tape.capacity();
         if (behind < 0)
             behind += size;
