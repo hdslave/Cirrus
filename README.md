@@ -145,6 +145,9 @@ fingerprints in `tests/sounds.inc`, because the sound of Cirrus is settled ([why
 `tools/cost.sh plugin` counts the instructions of each block for every preset, for switching everything at once and for the
 panel, on an emulated Cortex-A9. The worst block counts, not the average.
 
+In version 0.1.0 the heaviest block of 64 frames took 85,000 instructions in the presets (Melted) and 99,000 with every
+setting changed at random in Swarm. How long that takes on an SP-16 is not measured yet.
+
 [docs/design.md](docs/design.md) explains how it works and where it differs from the modules on purpose.
 
 ## Donate

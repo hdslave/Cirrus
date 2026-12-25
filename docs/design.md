@@ -34,6 +34,7 @@ What belongs to this sound, so that nobody mends it by accident:
 - In GRAIN, long grains can fall silent a moment after FREEZE.
 - SPECTRAL is out of tune at some settings of PITCH.
 - A choke ends the notes, and what is on the tape may sound once more on its way out. While FREEZE is on it sounds on.
+  `sp16plugins-check` counts that as one fault, under 4.4 (the first version had it as well). All else passes.
 
 ## Modes
 
