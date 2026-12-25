@@ -22,25 +22,21 @@ inline int16_t toWord(float x)
 #endif
 
 // 8-bit mu-law and back.
-inline int16_t compand(int16_t word)
+#if CIRRUS_NEON
+CIRRUS_INLINE int16x4_t compand(int16x4_t word)
 {
-    int v = word;
-    const bool negative = v < 0;
-    v = negative ? -v : v;
-    v = (v >> 2) + 33;
-    if (v > 8191)
-        v = 8191;
-#if defined(__GNUC__)
-    const int segment = 31 - __builtin_clz(static_cast<unsigned>(v)) - 5;
-#else
-    int segment = 0;
-    while ((v >> (segment + 6)) != 0)
-        ++segment;
-#endif
-    const int step = (v >> (segment + 1)) & 15;
-    const int magnitude = ((((step << 1) + 33) << segment) - 33) << 2;
-    return static_cast<int16_t>(negative ? -magnitude : magnitude);
+    // As MuLaw does it: five bits from the highest one on stay, and half of what the last of them is worth is added.
+    const int16x4_t v = vmin_s16(vadd_s16(vreinterpret_s16_u16(vshr_n_u16(vreinterpret_u16_s16(vabs_s16(word)), 2)), vdup_n_s16(33)),
+                                 vdup_n_s16(8191));
+    const int16x4_t half = vsub_s16(vdup_n_s16(10), vclz_s16(v)); // the place of the bit that is added
+    const int16x4_t bit = vshl_s16(vdup_n_s16(1), half), rest = vsub_s16(vadd_s16(bit, bit), vdup_n_s16(1));
+    const int16x4_t magnitude = vshl_n_s16(vsub_s16(vadd_s16(vbic_s16(v, rest), bit), vdup_n_s16(33)), 2);
+    const int16x4_t sign = vshr_n_s16(word, 15);
+    return vsub_s16(veor_s16(magnitude, sign), sign);
 }
+#else
+inline int16_t compand(int16_t word) { return MuLaw::value(MuLaw::code(word)); }
+#endif
 
 // The weights of the four points around a place between the middle two, for four places at once in 2.14 fixed point.
 // Written once for one lane; the vector version below does the same steps with the same rounding.
@@ -113,7 +109,80 @@ CIRRUS_INLINE Weights weightsOf(uint32x4_t phase)
     return w;
 }
 
-template <bool stereo, bool wraps> CIRRUS_NOINLINE void playVector(const Tape& tape, const Run& run)
+// Four frames of two sides under the envelope, added to the output. `cross`: some of each side goes to the other.
+template <bool cross> struct Mixer
+{
+    float32x4_t ll, lr, rl, rr;
+    explicit Mixer(const Run& run) : ll(vdupq_n_f32(run.ll)), rr(vdupq_n_f32(run.rr))
+    {
+        if (cross)
+        {
+            lr = vdupq_n_f32(run.lr);
+            rl = vdupq_n_f32(run.rl);
+        }
+    }
+    CIRRUS_INLINE void add(int32x4_t left, int32x4_t right, float32x4_t envelope, float* outL, float* outR) const
+    {
+        const float32x4_t l = vmulq_f32(vcvtq_n_f32_s32(left, 29), envelope), r = vmulq_f32(vcvtq_n_f32_s32(right, 29), envelope);
+        float32x4_t a = vaddq_f32(vld1q_f32(outL), vmulq_f32(l, ll)), b = vld1q_f32(outR);
+        if (cross)
+        {
+            a = vaddq_f32(a, vmulq_f32(r, lr));
+            b = vaddq_f32(b, vmulq_f32(l, rl));
+        }
+        vst1q_f32(outL, a);
+        vst1q_f32(outR, vaddq_f32(b, vmulq_f32(r, rr)));
+    }
+};
+
+// At exactly the recorded pitch, forwards or backwards, every frame has the same weights and lies next to the one before:
+// less than half the work, for the same bits.
+template <bool forwards, bool cross> CIRRUS_NOINLINE void playStill(const Tape& tape, const Run& run)
+{
+    int32_t w[4];
+    weights(run.phase, w);
+    const int16x4_t w0 = vdup_n_s16(static_cast<int16_t>(w[0])), w1 = vdup_n_s16(static_cast<int16_t>(w[1]));
+    const int16x4_t w2 = vdup_n_s16(static_cast<int16_t>(w[2])), w3 = vdup_n_s16(static_cast<int16_t>(w[3]));
+    auto sum = [&](int16x4_t a, int16x4_t b) __attribute__((always_inline)) {
+        int32x4_t x = vmull_s16(a, w0);
+        x = vmlal_s16(x, vext_s16(a, b, 1), w1);
+        x = vmlal_s16(x, vext_s16(a, b, 2), w2);
+        return vmlal_s16(x, vext_s16(a, b, 3), w3);
+    };
+    const Mixer<cross> mixer(run);
+    const float* e = run.envelope;
+    float* outL = run.outL;
+    float* outR = run.outR;
+    const int16_t* p = tape.data + 2 * (run.position + (forwards ? 4 : 1));
+    int16x4x2_t near = vld2_s16(forwards ? p - 8 : p); // the four frames that both this group and the last one need
+    for (int k = run.frames; k > 0; k -= 4, e += 4, outL += 4, outR += 4)
+    {
+        int32x4_t l, r;
+        if (forwards)
+        {
+            const int16x4x2_t next = vld2_s16(p);
+            p += 8;
+            __builtin_prefetch(p + 24);
+            l = sum(near.val[0], next.val[0]);
+            r = sum(near.val[1], next.val[1]);
+            near = next;
+        }
+        else
+        {
+            p -= 8;
+            const int16x4x2_t next = vld2_s16(p);
+            __builtin_prefetch(p - 32);
+            l = vrev64q_s32(sum(next.val[0], near.val[0]));
+            r = vrev64q_s32(sum(next.val[1], near.val[1]));
+            l = vcombine_s32(vget_high_s32(l), vget_low_s32(l));
+            r = vcombine_s32(vget_high_s32(r), vget_low_s32(r));
+            near = next;
+        }
+        mixer.add(l, r, vld1q_f32(e), outL, outR);
+    }
+}
+
+template <bool stereo, bool wraps, bool cross> CIRRUS_NOINLINE void playVector(const Tape& tape, const Run& run)
 {
     const int size = tape.capacity();
     const int32_t step = run.step;
@@ -122,8 +191,7 @@ template <bool stereo, bool wraps> CIRRUS_NOINLINE void playVector(const Tape& t
     const int32_t first[4] = {phase, phase + step, phase + 2 * step, phase + 3 * step};
     uint32x4_t phases = vreinterpretq_u32_s32(vld1q_s32(first));
     const uint32x4_t stride = vdupq_n_u32(static_cast<uint32_t>(4 * step));
-    const float32x4_t ll = vdupq_n_f32(run.ll), rl = vdupq_n_f32(run.rl);
-    const float32x4_t lr = vdupq_n_f32(run.lr), rr = vdupq_n_f32(run.rr);
+    const Mixer<cross> mixer(run);
     const float* e = run.envelope;
     float* outL = run.outL;
     float* outR = run.outR;
@@ -172,10 +240,8 @@ template <bool stereo, bool wraps> CIRRUS_NOINLINE void playVector(const Tape& t
             s23 = vmlal_s16(s23, vget_low_s16(b1), w1.val[1]);
             s23 = vmlal_s16(s23, vget_high_s16(b0), w2.val[1]);
             s23 = vmlal_s16(s23, vget_high_s16(b1), w3.val[1]);
-            const float32x4x2_t lrs = vuzpq_f32(vcvtq_n_f32_s32(s01, 29), vcvtq_n_f32_s32(s23, 29));
-            const float32x4_t l = vmulq_f32(lrs.val[0], env), r = vmulq_f32(lrs.val[1], env);
-            vst1q_f32(outL, vaddq_f32(vaddq_f32(vld1q_f32(outL), vmulq_f32(l, ll)), vmulq_f32(r, lr)));
-            vst1q_f32(outR, vaddq_f32(vaddq_f32(vld1q_f32(outR), vmulq_f32(l, rl)), vmulq_f32(r, rr)));
+            const int32x4x2_t sides = vuzpq_s32(s01, s23);
+            mixer.add(sides.val[0], sides.val[1], env, outL, outR);
         }
         else
         {
@@ -189,8 +255,8 @@ template <bool stereo, bool wraps> CIRRUS_NOINLINE void playVector(const Tape& t
             s = vmlal_s16(s, vreinterpret_s16_s32(even.val[1]), w.w2);
             s = vmlal_s16(s, vreinterpret_s16_s32(odd.val[1]), w.w3);
             const float32x4_t m = vmulq_f32(vcvtq_n_f32_s32(s, 29), env);
-            vst1q_f32(outL, vaddq_f32(vld1q_f32(outL), vmulq_f32(m, ll)));
-            vst1q_f32(outR, vaddq_f32(vld1q_f32(outR), vmulq_f32(m, rl)));
+            vst1q_f32(outL, vaddq_f32(vld1q_f32(outL), vmulq_f32(m, mixer.ll)));
+            vst1q_f32(outR, vaddq_f32(vld1q_f32(outR), vmulq_f32(m, mixer.rl)));
         }
         outL += 4;
         outR += 4;
@@ -218,18 +284,20 @@ void Tape::write(const float* l, const float* r, Character character, float g0, 
     F4 gain = ramp4(g0, (g1 - g0) * (1.0f / kBlock));
 #if CIRRUS_NEON
     const float32x4_t scale = vdupq_n_f32(32767.0f);
+    const int16x4_t keep = vdup_n_s16(character == kCold || character == kTape ? ~15 : ~0);
+    const auto rounded = [&](int16x4_t w) { return character == kWornTape ? compand(w) : vand_s16(w, keep); };
     for (int k = 0; k < kBlock; k += 4)
     {
         const F4 a = load(l + k), b = load(r + k);
         if (stereo)
         {
             int16x4x2_t w;
-            w.val[0] = vqmovn_s32(vcvtq_s32_f32(vmulq_f32((a * gain).v, scale)));
-            w.val[1] = vqmovn_s32(vcvtq_s32_f32(vmulq_f32((b * gain).v, scale)));
+            w.val[0] = rounded(vqmovn_s32(vcvtq_s32_f32(vmulq_f32((a * gain).v, scale))));
+            w.val[1] = rounded(vqmovn_s32(vcvtq_s32_f32(vmulq_f32((b * gain).v, scale))));
             vst2_s16(out + 2 * k, w);
         }
         else
-            vst1_s16(out + k, vqmovn_s32(vcvtq_s32_f32(vmulq_f32(((a + b) * splat(0.5f) * gain).v, scale))));
+            vst1_s16(out + k, rounded(vqmovn_s32(vcvtq_s32_f32(vmulq_f32(((a + b) * splat(0.5f) * gain).v, scale)))));
         gain = gain + step;
     }
 #else
@@ -254,7 +322,6 @@ void Tape::write(const float* l, const float* r, Character character, float g0, 
         }
         gain = gain + step;
     }
-#endif
     const int count = kBlock * channels();
     if (character == kCold || character == kTape)
         for (int i = 0; i < count; ++i)
@@ -262,6 +329,7 @@ void Tape::write(const float* l, const float* r, Character character, float g0, 
     else if (character == kWornTape)
         for (int i = 0; i < count; ++i)
             out[i] = compand(out[i]);
+#endif
     if (head == 0)
         std::memcpy(data + words, data, sizeof(int16_t) * static_cast<size_t>(kGuard * channels()));
     head += kBlock;
@@ -290,10 +358,17 @@ void play(const Tape& tape, const Run& run)
 {
     const bool wraps = crossesEnd(tape, run);
 #if CIRRUS_NEON
-    if (tape.stereo)
-        wraps ? playVector<true, true>(tape, run) : playVector<true, false>(tape, run);
+    const bool cross = run.lr != 0.0f || run.rl != 0.0f;
+    if (! tape.stereo)
+        wraps ? playVector<false, true, true>(tape, run) : playVector<false, false, true>(tape, run);
+    else if (wraps)
+        playVector<true, true, true>(tape, run);
+    else if (run.step == 65536)
+        cross ? playStill<true, true>(tape, run) : playStill<true, false>(tape, run);
+    else if (run.step == -65536)
+        cross ? playStill<false, true>(tape, run) : playStill<false, false>(tape, run);
     else
-        wraps ? playVector<false, true>(tape, run) : playVector<false, false>(tape, run);
+        cross ? playVector<true, false, true>(tape, run) : playVector<true, false, false>(tape, run);
 #else
     if (tape.stereo)
         wraps ? playScalar<true, true>(tape, run) : playScalar<true, false>(tape, run);
