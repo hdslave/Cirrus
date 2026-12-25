@@ -122,6 +122,8 @@ CIRRUS_NOINLINE void WaveReader::render(float* out, int n, float target)
             m += (l - m) * cutoff;
             out[k] = m;
         }
+        for (int k = n; k < ((n + 3) & ~3); ++k)
+            out[k] = m; // silent under the envelope, unless what was there before is no number at all
         lp = l;
         lp2 = m;
     }

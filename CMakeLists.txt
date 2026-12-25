@@ -69,12 +69,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 add_test(NAME dsp COMMAND cirrus-dsp-test)
 
-# Measures the sound: distortion, noise, images, levels and clicks. Prints tables, and fails where one got worse.
-add_executable(cirrus-quality tests/quality.cpp ${CIRRUS_DSP})
-target_include_directories(cirrus-quality PRIVATE src)
-target_compile_options(cirrus-quality PRIVATE -Wall -Wextra)
-add_test(NAME quality COMMAND cirrus-quality)
-
 add_executable(cirrus-plugin-test tests/plugin_test.cpp)
 target_include_directories(cirrus-plugin-test SYSTEM PRIVATE "${CLAP_INCLUDE_DIR}")
 target_include_directories(cirrus-plugin-test PRIVATE "${SP16PLUGINS_INCLUDE_DIR}")

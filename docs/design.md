@@ -18,58 +18,22 @@ not depend on how the host cuts its blocks. The wet sound is one block (0.7 ms) 
 31 frames towards the record head to make up for it, so echoes land where they should. The dry sound passes straight
 through, bit for bit at MIX 0 and REVERB 0.
 
-## Tape
+## The sound is settled
 
-The recording is kept as 16-bit numbers, which is what the memory allows. Three things keep that from being heard:
+The owner chose this sound by ear, on 2026-12-25, over a version that measured better: less noise, no thump at FREEZE, no
+clicks when settings change, steadier levels. So measurements do not decide here. Work on speed may not change a single bit
+of the output, and a change to the sound waits for the owner's word. `tests/sounds.inc` holds a fingerprint of every preset,
+taken from the build that was chosen, and `tests/plugin_test.cpp` compares with it.
 
-- **Splines.** What is stored are the coefficients of a cubic B-spline through the samples, so a grain at another pitch
-  reads four neighbours and gets a curve that is nearly flat up to 15 kHz. A sound at the recorded pitch comes back as it
-  was. The coefficients of loud treble are larger than the samples, so everything is stored at half level.
-- **Dither.** Rounding is random and its error is fed back, so quiet sounds fade into a faint hiss at the top of the
-  spectrum instead of breaking up. A tone at -60 dB comes back with 40 dB less distortion than without. The price is about
-  6 dB more hiss on the clean tape, nearly all of it above 6 kHz.
-- **Slower copies.** The tape is also written at a half, a quarter and an eighth of the rate, filtered. Grains that play
-  faster read the copy that fits, so treble that no longer has a place is gone instead of folding back. The copies are
-  written in every block. That costs a little always, and no block has to catch up.
+What belongs to this sound, so that nobody mends it by accident:
 
-12-BIT and TAPE round to 12 bits and WORN TAPE compands to 8 bits after the same steps.
-
-## Levels
-
-The wet sound meets a limiter that holds it at 0.9. It begins softly at 0.8, because a hard corner would tick when a
-sound first gets that loud. After a short peak the level is back within half a second, so a drum hit does not hold down
-what follows. A second, slower follower keeps the level of a sound that stays loud even between its waves: a 60 Hz tone at
-twice the limit has 92 dB less distortion than tone. What is faster than the limiter, and what builds up in the reverb,
-bends towards 2 instead of going on without end. Nothing up to 0.8 is touched.
-
-Grains that overlap add up. Those that play different things add up like noise, and the modules' own rule, one over the root
-of their number, keeps that level. Those that read the same place at the same moment are in step and add up in full: up to
-14 dB more with long, dense grains, which the limiter would then press flat. So GRAIN and SWARM look in every block where
-their grains read. They add up the levels of those that are within 1.5 ms of each other, and the root of the sums' squares
-tells how loud all grains are together. Grains of the built-in waves are in step at the same pitch and phase, so there the
-sum is one of arrows. What is well above a single grain is turned down, within a few milliseconds, and a grain by itself is
-left as it is: a cloud that starts does not burst, and one that falls out of step at FREEZE or a turn of PITCH leaves no
-hole. This holds as well while TIME is modulated or a little random, while the recording is still short, and with FREEZE.
-Dense sound stays within about 6 dB of the input. Dense grains sustain themselves from a FEEDBACK of about .6 in GRAIN and .8
-in SWARM. Without this it was .4.
-
-The built-in waves are recorded at the level at which the hardest note stays just below the limiter, so notes keep their
-full range from soft to hard, about 7 dB, in every mode.
-
-## Spectral
-
-A partial that is moved is played at its own phase, which turns with the frequency it was moved to. Every partial beside a
-louder one takes the louder one's phase and half a turn, as the window makes it in the recording. Without the first, a
-transposed or frozen chord smears over the keys between. Without the second, neighbours cancel each other, and how much
-depends on the moment at which PITCH was turned: up to 15 dB. The module does neither. Above 11 kHz, partials move without
-this care.
-
-SHAPE below the middle rounds the levels of the partials down to coarse steps, so the faint ones go. The module's steps are
-fixed, made for a signal as hot as a module's, and at the level of a track they leave nothing. Here they are a share of the
-loudest partial of the last second or so.
-
-DENSITY below the middle renews only some of the partials, by chance, in every frame. At 0 a partial waits a minute on
-average, so a new sound comes in slowly.
+- The tape holds plain 16-bit samples, rounded without dither, and is read with a cubic Hermite curve through four of them.
+  A grain that plays faster lets treble fold back, and very quiet sound breaks up on the coarser tapes.
+- Dense grains of the same place add up and lean into the limiter.
+- FREEZE, and other changes of a setting while sound plays, may click or thump.
+- In GRAIN, long grains can fall silent a moment after FREEZE.
+- SPECTRAL is out of tune at some settings of PITCH.
+- A choke ends the notes, and what is on the tape may sound once more on its way out. While FREEZE is on it sounds on.
 
 ## Modes
 
@@ -105,10 +69,9 @@ neither control. In its modes they only set how far the modulator moves SIZE and
 
 AUTO takes the length of the module's quality setting: 4 s for CLEAN, 8 s for 12-BIT, 10.7 s for TAPE, 16 s for WORN TAPE.
 Fixed lengths run from 1 to 16 s in stereo. MONO doubles them in the same memory. The memory is taken once, when the
-plug-in starts: 11.3 MB for each instance, of which the tape and its slower copies are 5.3 MB and the tape that waits for
-a recording to be loaded is as large again. A full 16 s memory slot adds up to 2.8 MB. A saved
-project holds the frozen recording and the memories. They are packed: music on the clean tape takes about 60 % of its
-size, 12-BIT and TAPE 40 %, WORN TAPE 30 %.
+plug-in starts: 6.3 MB for each instance, of which the tape is 2.8 MB and the one that waits for a recording to be loaded
+is as large again. A full 16 s memory slot adds up to 2.8 MB. A saved project holds the frozen recording and the memories,
+packed without loss. The drum loop and chords of the test come to 20 to 40 % of their size. Dense music takes more.
 
 ## Notes and waves
 
@@ -131,38 +94,14 @@ pressed after that play from what was recorded of the waves. They take the place
 Notes and SEED also act with the clock, between its ticks. DELAY and LOOP are the exception: there the ticks set the
 time. In SPECTRAL a tick or SEED bends the spectrum, and notes only transpose it.
 
-## No clicks
-
-Whatever is switched while sound plays fades or slides within 1 to 25 ms: mode, character, buffer, channels, source,
-FREEZE, the memories, and notes in DELAY and LOOP. Echoes and loops move to a new place by a crossfade when the way is
-long, and by a glide when it is short. A loop is shorter than the recording by the length of its seam's fade. The SHAPE
-filters and all levels move a little in every block. SEED in SPECTRAL and SIZE fully up there still cut hard. That is what
-those two do.
-
-What a choke, or FREEZE in DELAY, breaks off cannot fade by itself: its echoes are gone. So the last 3 ms are played
-backwards while they fade. That keeps the pitch. A level that is held and let go instead would thump under a hi-hat. Playing
-backwards puts a corner into a low sound, so there the way the wave was going is added for a moment.
-
-Short edges of grains, echoes and slices are round, not straight, at the same speed. A grain that has to go because the
-next hits come fast ends softly, within half a millisecond or more, in one of 8 spare places if its own is taken.
-
-A choke silences everything at once, reverb included, within 3 ms. After it a live input is heard again. It forgets the
-recording unless FREEZE is on, and the up to 31 frames of input that wait for their block, which high feedback would build
-up again. On an instrument track, a frozen recording then stays silent until the next note.
-
-After a reset the engine sounds bit for bit like a new one. No reset clears a large memory: what is older than the reset is
-known not to count, and the reverb and the diffusion wipe what is stale just before they read it for the first time.
-
-`cirrus-quality clicks` switches every control 6 seconds long in every mode, at three pitches and frozen, and measures what
-that adds above 6 kHz to a bass tone. `cirrus-quality thumps` measures what the same changes add below 600 Hz to high tones.
-
 ## Even cost
 
 A dropout comes from one block that takes too long, so no block may do much more than its neighbours:
 
-- A spectral frame is cut into more than a hundred parts for each side, which the 32 blocks of a hop share.
+- A spectral frame is cut into about a hundred parts for each side, which the 32 blocks of a hop share evenly.
 - The picture of the recording is only made while the page is open, over 16 blocks.
-- The memory of the reverb and the diffusion is wiped as it is read, never as a whole.
+- No reset clears a large memory at once. The reverb and the diffusion wipe what is stale just before they first read it, and
+  SPECTRAL wipes its textures over 32 blocks.
 - At most 40 grains sound at once, and grain starts are bounded by that.
 - Loading a project or a memory unpacks on the main thread. The audio thread takes over a finished recording.
 
@@ -175,10 +114,9 @@ again. With the page closed there are no redraws, and in silence no calls at all
 
 ## Rest
 
-When nothing sounds and nothing can, the engine stands still and the plug-in tells the host to let it sleep. Echoes that
-still go round while MIX is down count as sound. Turning a knob on a silent track does not wake it. It starts
-afresh at the exact frame of the first sound or event, so a host that keeps calling it and one that does not get the same
-output.
+When nothing sounds and nothing can, the engine stands still and the plug-in tells the host to let it sleep. Echoes are
+forgotten while MIX is all the way down. Turning a knob on a silent track does not wake it. It starts afresh at the exact
+frame of the first sound or event, so a host that keeps calling it and one that does not get the same output.
 
 ## Panel
 
@@ -229,9 +167,6 @@ fades. Nothing appears or disappears from one picture to the next.
 - One reverb serves every mode (the second module's delay lengths). It is fed with everything that is heard, and keeps
   each module's own laws for amount, time and tone.
 - Wow and flutter and the limiter act on the wet sound only.
-- Dense grains that are in step are turned down before the limiter. On the modules the limiter does that.
-- SHAPE in SPECTRAL follows the level of the sound.
-- SPECTRAL stays in tune and at its level when it is transposed or frozen.
 - The spectral window keeps 4,096 points: 93 ms here, 128 ms at 32 kHz.
 - After ten seconds without input the second module starts to play its waves. Here only an instrument track does that.
 - With the waves frozen the second module starts no new grains at all. Here notes and SEED still do.

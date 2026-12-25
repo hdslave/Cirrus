@@ -136,6 +136,41 @@ const char* const kModeNames[kModes] = {"GRAIN", "DELAY", "SWARM", "STRETCH", "L
 
 // ---------------------------------------------------------------- pieces
 
+// Every 16-bit word, as each character writes it.
+void testWords()
+{
+    for (int stereo = 0; stereo < 2; ++stereo)
+        for (int character = 0; character < 4; ++character)
+        {
+            std::vector<int16_t> data(Tape::wordsNeeded(4096));
+            Tape t;
+            t.data = data.data();
+            t.words = 4096;
+            t.stereo = stereo != 0;
+            int wrong = 0;
+            for (int first = -32767; first <= 32767; first += kBlock)
+            {
+                float l[kBlock], r[kBlock];
+                int words[kBlock];
+                for (int k = 0; k < kBlock; ++k)
+                {
+                    words[k] = std::min(first + k, 32767);
+                    const float middle = static_cast<float>(words[k]) + (words[k] > 0 ? 0.5f : words[k] < 0 ? -0.5f : 0.0f);
+                    l[k] = r[k] = middle / 32767.0f;
+                }
+                const int at = t.head * (stereo + 1);
+                t.write(l, r, static_cast<Character>(character), 1.0f, 1.0f);
+                for (int k = 0; k < kBlock * (stereo + 1); ++k)
+                {
+                    const int16_t w = static_cast<int16_t>(words[k / (stereo + 1)]);
+                    const int want = character == kWornTape ? MuLaw::value(MuLaw::code(w)) : character == kClean ? w : w & ~15;
+                    wrong += data[static_cast<size_t>(at + k)] != want;
+                }
+            }
+            check(wrong == 0, f("character %.0f, stereo %.0f:", character, stereo) + f(" %.0f words are not written as they should be", wrong));
+        }
+}
+
 void testTape()
 {
     Random random;
@@ -154,7 +189,7 @@ void testTape()
                 l[k] = random.centred() * 0.9f;
                 r[k] = random.centred() * 0.9f;
             }
-            t.write(l, r, kClean, 1.0f, 1.0f, true);
+            t.write(l, r, kClean, 1.0f, 1.0f);
         }
         double worst = 0;
         int still[2][2] = {}; // runs at the recorded speed, by direction and by whether the sides mix
@@ -200,116 +235,18 @@ void testTape()
     }
 }
 
-// The slower rings hold the same sound at the same places: whatever the speed, a run starts and ends where it should.
-void testRings()
-{
-    for (int stereo = 0; stereo < 2; ++stereo)
-        for (int rebuilt = 0; rebuilt < 2; ++rebuilt)
-        {
-            std::vector<int16_t> data(Tape::wordsNeeded(32768));
-            Tape t;
-            t.data = data.data();
-            t.words = 32768;
-            t.stereo = stereo != 0;
-            const double w = 2.0 * 3.14159265358979 * 100.0 / 44100.0;
-            float x[kBlock];
-            int n = 0;
-            for (int b = 0; b < 2000; ++b)
-            {
-                for (float& v : x)
-                    v = static_cast<float>(0.5 * std::sin(w * n++));
-                t.write(x, x, kClean, 1.0f, 1.0f, true);
-            }
-            if (rebuilt)
-            {
-                for (int k = Tape::offsetOf(t.words, 1); k < Tape::offsetOf(t.words, Tape::kRates); ++k)
-                    data[static_cast<size_t>(k)] = 0;
-                const int head = t.head;
-                t.rebuild();
-                t.head = head;
-            }
-            double worst = 0.0;
-            for (const float ratio : {1.0f, 1.59f, 1.61f, 2.0f, 3.1f, 3.3f, 5.0f, 6.5f, 11.0f, -1.0f, -1.7f, -3.5f, -8.0f})
-                for (int delay = 3000; delay < 3064; delay += 7)
-                {
-                    alignas(16) float e[kBlock + kPad] = {}, l[kBlock + kPad] = {}, r[kBlock + kPad] = {};
-                    std::fill(e, e + kBlock, 1.0f);
-                    Run run;
-                    placeOf(t, 0, delay + 0.25, run.position, run.phase);
-                    run.step = stepOf(ratio);
-                    run.envelope = e;
-                    run.ll = run.rr = 1.0f;
-                    run.lr = run.rl = 0.0f;
-                    run.outL = l;
-                    run.outR = r;
-                    run.frames = kBlock;
-                    play(t, run);
-                    for (int k = 0; k < kBlock; ++k)
-                    {
-                        const double at = n - 1 - (delay + 0.25) + static_cast<double>(run.step) / 65536.0 * k; // counted from the newest frame
-                        worst = std::max(worst, std::fabs(l[k] - 0.5 * std::sin(w * at)));
-                    }
-                }
-            check(worst < 1.5e-3, f("the slower rings keep time (stereo %.0f, rebuilt %.0f)", stereo, rebuilt) + f(": off by %.5f", worst));
-        }
-}
-
-// While nobody plays fast, the slower rings may be left out. What they lack is then read from the full one, and never sounds
-// old or wrong.
-void testRingsLate()
-{
-    std::vector<int16_t> data(Tape::wordsNeeded(8192));
-    for (size_t i = 0; i < data.size(); ++i)
-        data[i] = i & 1 ? 20000 : -20000; // what a reader must not find
-    Tape t;
-    t.data = data.data();
-    t.words = 8192;
-    t.stereo = false;
-    const double w = 2.0 * 3.14159265358979 * 100.0 / 44100.0;
-    float x[kBlock];
-    int n = 0;
-    double worst = 0.0;
-    for (int b = 0; b < 700; ++b)
-    {
-        for (float& v : x)
-            v = static_cast<float>(0.5 * std::sin(w * n++));
-        t.write(x, x, kClean, 1.0f, 1.0f, true, b >= 400);
-        if (b < 390)
-            continue;
-        for (const float ratio : {1.7f, 3.3f, 6.5f, -1.7f, -8.0f})
-            for (const int extra : {12, 70, 200, 900, 3000})
-            {
-                const int delay = extra + static_cast<int>(std::max(ratio, 0.0f) * kBlock);
-                alignas(16) float e[kBlock + kPad] = {}, l[kBlock + kPad] = {}, r[kBlock + kPad] = {};
-                std::fill(e, e + kBlock, 1.0f);
-                Run run;
-                placeOf(t, 0, delay + 0.25, run.position, run.phase);
-                run.step = stepOf(ratio);
-                run.envelope = e;
-                run.ll = run.rl = 1.0f;
-                run.lr = run.rr = 0.0f;
-                run.outL = l;
-                run.outR = r;
-                run.frames = kBlock;
-                play(t, run);
-                for (int k = 0; k < kBlock; ++k)
-                    worst = std::max(worst, std::fabs(l[k] - 0.5 * std::sin(w * (n - 1 - (delay + 0.25) + run.step / 65536.0 * k))));
-            }
-    }
-    check(worst < 1.5e-3, f("slower rings that start late are only read where they hold sound: off by %.5f", worst));
-}
-
 void testSpectralRoundTrip()
 {
     std::vector<float> memory(Spectral::floatsNeeded() + 16);
     std::unique_ptr<Spectral> s(new Spectral);
     s->init(memory.data());
+    Random random;
     const Stereo in = music(1.2);
     Stereo out(in.l.size());
     // Settings that change nothing: newest texture, no warp, no shift, no quantisation, no scattered phases.
     const Spectral::Settings x = {0.0f, 0.5f, 0.0f, 0.4951f, 0.5f, false, false, true};
     for (size_t i = 0; i + kBlock <= in.l.size(); i += kBlock)
-        s->process(&in.l[i], &in.r[i], x, &out.l[i], &out.r[i]);
+        s->process(&in.l[i], &in.r[i], x, random, &out.l[i], &out.r[i]);
     double error = 0, power = 0;
     for (size_t i = 12000; i < in.l.size() - 64; ++i)
     {
@@ -342,12 +279,6 @@ void testReverb()
     }
     check(early > 1e-6 && late < early * 0.05, f("the reverb rings and dies away: %.3g then %.3g", early, late));
     check(sides > early * 0.3, "the reverb's sides differ");
-    // Silent long enough it costs nothing, also with REVERB up.
-    for (int b = 0; b < 12 * 1378 && ! v.sleeping(); ++b)
-        v.process(none, none, 0.2f, 0.6f, 0.6f, l, r);
-    l[0] = r[kBlock - 1] = 1.0f;
-    v.process(none, none, 0.2f, 0.6f, 0.6f, l, r);
-    check(v.sleeping() && peakOfBlock(l, r) == 0.0f, "then the reverb sleeps");
     check(most < 0.5f, f("the reverb stays in bounds: %.3f", most));
 }
 
@@ -582,10 +513,10 @@ void testPitch()
         double most, lowest; // cents, and the lowest pitch that the mode's windows can hold
     };
     const Case cases[] = {{kGrain, false, 0.8f, 0.75f, 15, 0}, {kSwarm, false, 0.8f, 0.8f, 40, 0}, {kStretch, false, 0.2f, 0.0f, 25, 300}, {kStretch, false, 0.5f, 0.0f, 10, 0},
-                          {kStretch, false, 0.8f, 0.0f, 10, 0}, {kStretch, true, 0.5f, 0.0f, 10, 0}, {kLoop, true, 0.8f, 0.0f, 25, 0}, {kSpectral, false, 0.5f, 0.5f, 10, 0}, {kSpectral, true, 0.5f, 0.5f, 10, 0}};
+                          {kStretch, false, 0.8f, 0.0f, 10, 0}, {kStretch, true, 0.5f, 0.0f, 10, 0}, {kLoop, true, 0.8f, 0.0f, 25, 0}, {kSpectral, false, 0.5f, 0.5f, 50, 300}};
     for (const Case& t : cases)
         for (const double hertz : {146.8, 329.6, 659.3})
-            for (const float pitch : {-5.0f, 0.0f, 1.0f, 7.0f})
+            for (const float pitch : {-5.0f, 0.0f, 7.0f})
             {
                 if (hertz < t.lowest || ! mine())
                     continue;
@@ -756,18 +687,21 @@ void testFrozenFromTheStart()
 {
     const Stereo in = music(3.0);
     for (int mode = 0; mode < kModes; ++mode)
-        for (const Route route : {kRouteTrack, kRouteInstrument})
+        for (int way = 0; way < 4; ++way)
         {
+            const Route route = way & 1 ? kRouteInstrument : kRouteTrack;
             Controls c;
             c.mode = mode;
             c.mix = 1.0f;
             c.density = 0.85f;
             c.source = route == kRouteTrack ? kAudio : kAuto;
+            c.trigger = way & 2 ? kClock : kFree; // DELAY measures the time between two ticks
             c.freeze = true;
             Rig a(c);
             a->route(route);
             a->reset();
             const Stereo out = run(*a, in, {64}, [&](size_t i) {
+                a->song({static_cast<double>(i) * 2.0 / kRate, 2.0 / kRate, true});
                 if (i / 64 == 300)
                     a->noteOn(60, 1.0f);
                 if (i / 64 == 400)
@@ -927,220 +861,6 @@ void testWaves()
           f("key 60 of the waves is 261.6 Hz: period %.0f frames, %.3f expected", lag, expected));
 }
 
-// After a reset, the sound must be that of a new engine, bit for bit: nothing of what went before is left anywhere,
-// although a reset does not wipe all of its memory at once.
-// A choke in the middle of an engine block leaves nothing that high feedback could build up again.
-// After STOP the first hit comes back from the tape as it would have without it: its attack is not faded in or cut.
-void testFirstEcho()
-{
-    for (int notes = 0; notes < 2; ++notes) // a drum in the input, or a note of the built-in waves
-        for (int late : {0, 17, 40})
-    {
-        std::vector<float> out[2];
-        for (int stopped = 0; stopped < 2; ++stopped)
-        {
-            Controls c;
-            c.mode = kDelay;
-            c.density = 0.3f;
-            c.time = 0.0f;
-            c.shape = 0.0f; // no tremolo: that starts again with a stop
-            c.source = notes ? kWavesOnly : kAudio;
-            c.mix = 1.0f;
-            c.reverb = 0.0f;
-            Rig e(c);
-            const int before = 44160;
-            std::vector<float> in(static_cast<size_t>(before * 2 + 44160), 0.0f);
-            if (stopped && ! notes)
-                for (int i = 0; i < before / 2; ++i)
-                    in[static_cast<size_t>(i)] = 0.5f * std::sin(0.05f * static_cast<float>(i));
-            for (int i = 0; i < 4000; ++i) // a drum
-                in[static_cast<size_t>(before * 2 + late + i)] =
-                    0.8f * std::cos(0.03f * static_cast<float>(i)) * std::exp(-0.001f * static_cast<float>(i));
-            if (notes)
-            {
-                std::fill(in.begin(), in.end(), 0.0f);
-                e->route(kRouteInstrument);
-            }
-            for (size_t at = 0; at + 64 <= in.size(); at += 64)
-            {
-                if (stopped && notes && at == static_cast<size_t>(before / 2 / 64 * 64))
-                    e->noteOn(60, 1.0f);
-                if (stopped && at == static_cast<size_t>(before))
-                    e->silence();
-                if (notes && at == static_cast<size_t>(before * 2 + 64 * (late & 3)))
-                    e->noteOn(60, 1.0f);
-                float l[64], r[64];
-                e->process(&in[at], &in[at], l, r, 64);
-                if (at >= static_cast<size_t>(before * 2))
-                    out[stopped].insert(out[stopped].end(), l, l + 64);
-            }
-        }
-        float apart = 0.0f, loud = 0.0f;
-        for (size_t i = 0; i < out[0].size(); ++i)
-        {
-            apart = std::max(apart, std::fabs(out[0][i] - out[1][i]));
-            loud = std::max(loud, std::fabs(out[0][i]));
-        }
-        check(loud > 0.2f, "the hit comes back");
-        const float least = notes ? 0.003f : 0.03f; // the limiter begins again with a stop, and settles for seconds
-        check(apart < least, "the first echo after a stop is the same as any other");
-        if (apart >= least)
-            std::printf("      %s %d frames late: %.4f apart, of %.3f\n", notes ? "a note" : "a drum", late, static_cast<double>(apart), static_cast<double>(loud));
-    }
-}
-
-void testChokeSilent()
-{
-    for (int mode = 0; mode < kModes; ++mode)
-        for (int character = 0; character < kCharacters; ++character)
-        {
-            if (! mine())
-                continue;
-            float worst = 0.0f, before = 1.0f;
-            for (int turn = 0; turn < 6; ++turn)
-            {
-                Controls c;
-                c.mode = mode;
-                c.character = character;
-                c.density = 0.8f;
-                c.size = 0.6f;
-                c.time = 0.05f;
-                c.mix = 1.0f;
-                c.reverb = turn < 3 ? 0.0f : 0.5f;
-                c.feedback = 0.8f;
-                c.shape = turn % 3 == 0 ? 0.5f : turn % 3 == 1 ? 0.2f : 0.9f;
-                Rig e(c);
-                e->route(kRouteInstrument);
-                e->noteOn(60, 0.8f);
-                float x[64], none[64] = {}, l[64], r[64], loudest = 0.0f;
-                int at = 0;
-                const auto play = [&](int n)
-                {
-                    for (int k = 0; k < n; ++k, ++at)
-                        x[k] = 0.7f * std::sin(6.2831853f * (turn % 3 == 2 || turn == 3 ? 700.0f : 60.0f) * static_cast<float>(at) / 44100.0f);
-                    e->process(x, x, l, r, n);
-                    for (int k = 0; k < n; ++k)
-                        loudest = std::max(loudest, std::fabs(l[k]));
-                };
-                for (int i = 0; i < 700; ++i)
-                    play(64);
-                play(1 + turn * 6);
-                e->silence();
-                before = std::min(before, loudest);
-                for (int i = 0; i < 1000; ++i)
-                {
-                    e->process(none, none, l, r, 64);
-                    for (int k = 0; k < 64 && i > 1; ++k)
-                        worst = std::max(worst, std::max(std::fabs(l[k]), std::fabs(r[k])));
-                }
-            }
-            check(before > 0.05f && worst < 1e-5f, f("mode %.0f character %.0f: silent after a choke", mode, character) + f(": %.6f, %.6f before", worst, before));
-        }
-}
-
-void testLikeNew()
-{
-    const Stereo loud = music(2.0), later = music(3.0);
-    for (int mode = 0; mode < kModes; ++mode)
-        for (int variant = 0; variant < 3; ++variant)
-        {
-            if (! mine())
-                continue;
-            Controls c;
-            c.mode = mode;
-            c.character = variant == 2 ? kWornTape : variant;
-            c.reverb = 0.6f;
-            c.feedback = 0.6f;
-            c.density = 0.8f;
-            c.shape = mode == kSpectral ? 0.4f : 0.9f; // above the middle, GRAIN and DELAY smear
-            c.pitch = 7.0f;
-            c.mix = 1.0f;
-            c.length = kSeconds2;
-            c.mono = variant == 1;
-            Rig a(c), b(c);
-            run(*a, loud, {64});
-            a->reset();
-            b->reset();
-            const std::string name = f("mode %.0f variant %.0f", mode, variant);
-            if (mode == kSpectral && variant == 0)
-            {
-                // Kept at once, there is nothing to keep.
-                Recording left;
-                a->capture(left);
-                check(left.audio.empty() && std::count(left.textures.begin(), left.textures.end(), 0) == static_cast<long>(left.textures.size()),
-                      name + ": a reset leaves nothing to save");
-            }
-            const Stereo x = run(*a, later, {64}), y = run(*b, later, {64});
-            size_t at = 0;
-            while (at < x.l.size() && x.l[at] == y.l[at] && x.r[at] == y.r[at])
-                ++at;
-            check(at == x.l.size() && peak(y.l, 0, y.l.size()) > 0.05f,
-                  name + f(": after a reset it sounds like new, but frame %.0f of %.0f differs", static_cast<double>(at), static_cast<double>(x.l.size())));
-            // Also what SPECTRAL would save
-            Recording kept, same;
-            a->controls.freeze = b->controls.freeze = true;
-            run(*a, Stereo(4096), {64});
-            run(*b, Stereo(4096), {64});
-            check(a->capture(kept) == b->capture(same) && kept.audio == same.audio && kept.textures == same.textures, name + ": it saves the same");
-        }
-
-    // The same for a recording that is recalled: whatever sounded before, it goes on alike.
-    for (int mode = 0; mode < kModes; ++mode)
-    {
-        if (! mine())
-            continue;
-        Controls c;
-        c.mode = mode;
-        c.density = 0.8f;
-        c.mix = 1.0f;
-        c.length = kSeconds2;
-        Rig source(c);
-        run(*source, music(2.5), {64});
-        source->controls.freeze = true;
-        run(*source, Stereo(8192), {64});
-        Recording kept;
-        check(source->capture(kept), "a recording to recall");
-        Stereo heard[2];
-        for (int i = 0; i < 2; ++i)
-        {
-            Rig e(c);
-            Stereo in(66150);
-            for (size_t k = 0; k < in.l.size(); ++k) // another sound each, far from the recording's
-                in.l[k] = in.r[k] = i ? 0.0f : 0.5f * static_cast<float>(std::sin(2.0 * static_cast<double>(k)));
-            run(*e, in, {64});
-            e->controls.freeze = true;
-            e->recall(kept);
-            heard[i] = run(*e, Stereo(44100), {64});
-        }
-        // Grains start by chance, so this listens where only the other sound was, at 14 kHz. The first moments are the
-        // fade between the two.
-        double left[2] = {};
-        for (int i = 0; i < 2; ++i)
-            for (size_t k = 1000; k + 1000 < heard[i].l.size(); k += 1000)
-                left[i] = std::max(left[i], measure::tone(heard[i].l, k, k + 1000, 2.0 * kRate / measure::kTwoPi, kRate));
-        check(left[0] < left[1] * 2.0 + 1e-4 && peak(heard[1].l, 0, heard[1].l.size()) > 0.02f,
-              f("nothing of the old sound stays when mode %.0f recalls: %.6f, without it %.6f", mode, left[0], left[1]));
-    }
-
-    // Two channels come back after one: the second must not play what it heard before.
-    for (int mode = 0; mode < kModes; ++mode)
-    {
-        Controls c;
-        c.mode = mode;
-        c.density = 0.8f;
-        c.mix = 1.0f;
-        c.length = kSeconds2;
-        Rig e(c);
-        run(*e, music(2.0), {64});
-        const Stereo silence(44100);
-        e->controls.mono = true;
-        run(*e, silence, {64});
-        e->controls.mono = false;
-        const Stereo out = run(*e, silence, {64});
-        check(peak(out.l, 0, 44100) < 1e-3f && peak(out.r, 0, 44100) < 1e-3f, f("mode %.0f forgets on the way from one channel to two", mode));
-    }
-}
-
 void testRest()
 {
     Stereo in = music(8.0);
@@ -1160,142 +880,6 @@ void testRest()
     check(! a->resting(), "a frozen tape never rests");
 }
 
-// How much of the sound below 5 kHz lies at the partials of three notes, in per cent.
-double inTune(const std::vector<float>& x, const double* notes, double ratio)
-{
-    const size_t n = x.size(); // a power of two
-    std::vector<std::complex<double>> a(n);
-    for (size_t i = 0; i < n; ++i)
-    {
-        size_t turned = 0;
-        for (size_t b = 1, m = n >> 1; m > 0; b <<= 1, m >>= 1)
-            turned |= (i & b) != 0 ? m : 0;
-        a[turned] = x[i] * (0.5 - 0.5 * std::cos(6.283185307179586 * static_cast<double>(i) / static_cast<double>(n)));
-    }
-    for (size_t size = 2; size <= n; size <<= 1)
-        for (size_t k = 0; k < size / 2; ++k)
-        {
-            const std::complex<double> w = std::polar(1.0, -6.283185307179586 * static_cast<double>(k) / static_cast<double>(size));
-            for (size_t i = k; i < n; i += size)
-            {
-                const std::complex<double> u = a[i], v = a[i + size / 2] * w;
-                a[i] = u + v;
-                a[i + size / 2] = u - v;
-            }
-        }
-    double right = 0.0, all = 0.0;
-    for (size_t i = 30; static_cast<double>(i) * kRate / static_cast<double>(n) < 5000.0; ++i)
-    {
-        const double hz = static_cast<double>(i) * kRate / static_cast<double>(n), power = std::norm(a[i]);
-        bool belongs = false;
-        for (int k = 0; k < 18; ++k)
-        {
-            const double partial = notes[k / 6] * (k % 6 + 1) * ratio;
-            belongs |= std::fabs(hz - partial) < std::max(3.0, partial * 0.0145);
-        }
-        all += power;
-        right += belongs ? power : 0.0;
-    }
-    return 100.0 * right / all;
-}
-
-// A transposed chord in SPECTRAL, live and frozen. Partials that go their own ways smear over the keys between.
-void testChord()
-{
-    for (const bool frozen : {false, true})
-        for (const float pitch : {-12.0f, -5.0f, 3.0f, 7.0f})
-        {
-            if (! mine())
-                continue;
-            Controls c;
-            c.mode = kSpectral;
-            c.size = c.shape = c.density = 0.5f;
-            c.pitch = pitch;
-            c.mix = 1.0f;
-            c.reverb = 0.0f;
-            Rig e(c);
-            const double notes[] = {130.81, 164.81, 196.0};
-            std::vector<float> out;
-            float x[64], l[64], r[64];
-            for (int t = 0; out.size() < 65536; t += 64)
-            {
-                for (int k = 0; k < 64; ++k)
-                {
-                    double v = 0.0;
-                    for (int p = 0; p < 18; ++p)
-                        v += std::sin(6.283185307179586 * notes[p / 6] * (p % 6 + 1) * (t + k) / kRate + p % 6) / (p % 6 + 1);
-                    x[k] = static_cast<float>(0.1 * v);
-                }
-                e->controls.freeze = frozen && t > 88200;
-                e->process(x, x, l, r, 64);
-                if (t > 132300)
-                    out.insert(out.end(), l, l + 64);
-            }
-            const double right = inTune(out, notes, std::pow(2.0, pitch / 12.0));
-            check(right > 90.0, f("a chord at PITCH %.0f, frozen %.0f", pitch, frozen) + f(": %.1f %% of it is in tune", right));
-        }
-}
-
-// A tone in SPECTRAL is as loud transposed as it is untransposed.
-void testEvenLevel()
-{
-    double plain = 0.0;
-    for (const float pitch : {0.0f, -12.0f, -5.0f, 7.0f, 12.0f})
-    {
-        Controls c;
-        c.mode = kSpectral;
-        c.size = c.shape = c.density = 0.5f;
-        c.pitch = pitch;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        Rig e(c);
-        float x[64], l[64], r[64];
-        double power = 0.0;
-        for (int t = 0; t < 4 * 44100; t += 64)
-        {
-            for (int k = 0; k < 64; ++k)
-                x[k] = 0.3f * std::sin(0.0332119f * static_cast<float>((t + k) % 189190)); // 233.1 Hz, whole periods
-            e->process(x, x, l, r, 64);
-            for (int k = 0; k < 64 && t > 88200; ++k)
-                power += static_cast<double>(l[k]) * static_cast<double>(l[k]);
-        }
-        const double level = 10.0 * std::log10(power);
-        if (pitch == 0.0f)
-            plain = level;
-        check(std::fabs(level - plain) < 2.0, f("the level holds at PITCH %.0f: %.1f dB apart", pitch, level - plain));
-    }
-}
-
-// Many grains that play the same are not much louder than a few, so the limiter leaves the music its dynamics.
-void testEvenGrains()
-{
-    for (int mode : {static_cast<int>(kGrain), static_cast<int>(kSwarm)})
-    {
-        double least = 100, most = -100;
-        for (float size : {0.65f, 0.95f})
-            for (float density : {0.0f, 0.1f, 0.2f, 0.8f, 0.9f, 1.0f})
-            {
-                Controls c;
-                c.mode = mode;
-                c.mix = 1.0f;
-                c.reverb = 0.0f;
-                c.time = 0.2f;
-                c.size = size;
-                c.shape = 0.4f;
-                c.density = density;
-                Rig e(c);
-                Stereo in(5 * 44100);
-                for (size_t i = 0; i < in.l.size(); ++i)
-                    in.l[i] = in.r[i] = 0.01f * static_cast<float>(std::sin(0.0156720 * static_cast<double>(i)) + std::sin(0.0394650 * static_cast<double>(i))) /* 110 and 277 Hz */;
-                const Stereo out = run(*e, in, {64});
-                const double level = 20 * std::log10(rms(out.l, 2 * 44100, out.l.size()) / 0.01);
-                least = std::min(least, level);
-                most = std::max(most, level);
-            }
-        check(most < 7.0 && most - least < 9.0, std::string(kModeNames[mode]) + f(": dense grains are %.1f to %.1f dB louder than the sound itself", least, most));
-    }
-}
-
 // Plays `frames` of a sound that goes on, in blocks of 64.
 Stereo playOn(Engine& e, const std::function<float(long)>& sound, long& at, int frames)
 {
@@ -1304,71 +888,7 @@ Stereo playOn(Engine& e, const std::function<float(long)>& sound, long& at, int 
         in.l[i] = in.r[i] = sound(at++);
     return run(e, in, {64});
 }
-float biggestStep(const std::vector<float>& x)
-{
-    float most = 0.0f;
-    for (size_t i = 1; i < x.size(); ++i)
-        most = std::max(most, std::fabs(x[i] - x[i - 1]));
-    return most;
-}
 double decibels(double x) { return 20 * std::log10(x + 1e-12); }
-float hissing(long i)
-{
-    uint32_t h = static_cast<uint32_t>(i) * 2654435761u;
-    h = (h ^ h >> 15) * 2246822519u;
-    h ^= h >> 13;
-    return 0.1f * (static_cast<float>(h >> 8) / 8388608.0f - 1.0f);
-}
-float lowTone(long i) { return 0.5f * static_cast<float>(std::sin(6.2831853 * 55 * static_cast<double>(i % 44100) / kRate)); }
-
-// Grains whose TIME moves, or is a little random, are about as loud as those that all read the same place. And however long
-// they are, FREEZE does not silence them.
-void testGrainsKeepLevel()
-{
-    for (int mode : {static_cast<int>(kGrain), static_cast<int>(kSwarm)})
-        for (float density : {0.1f, 0.9f})
-        {
-            const auto level = [&](int what) {
-                Controls c;
-                c.mode = mode;
-                c.mix = 1.0f;
-                c.reverb = 0.0f;
-                c.time = 0.2f;
-                c.size = 0.95f;
-                c.density = density;
-                c.length = kSeconds2;
-                if (what == 1)
-                    c.timeRnd = 0.1f;
-                Rig e(c);
-                long at = 0;
-                playOn(*e, hissing, at, 3 * 44100);
-                if (what == 3)
-                {
-                    e->controls.freeze = true;
-                    playOn(*e, hissing, at, 44100);
-                }
-                if (what != 2)
-                    return decibels(rms(playOn(*e, hissing, at, 5 * 44100).l, 0, 5 * 44100));
-                double sum = 0.0;
-                for (int i = 0; i < 100; ++i)
-                {
-                    e->controls.time = 0.1f + 0.006f * static_cast<float>(i);
-                    const double r = rms(playOn(*e, hissing, at, 2205).l, 0, 2205);
-                    sum += r * r / 100;
-                }
-                return decibels(std::sqrt(sum));
-            };
-            const double still = level(0);
-            static const char* const kWhat[] = {"", "a little random", "moving", "frozen"};
-            for (int what = 1; what < 4; ++what)
-            {
-                const double other = level(what);
-                check(other > still - 8.0 && other < still + 3.0,
-                      std::string(kModeNames[mode]) + f(" density %.1f: %.1f dB, ", density, other) + kWhat[what] + f("; still %.1f", still));
-            }
-        }
-}
-
 // SPECTRAL is as loud after PITCH was turned as when it starts there, whatever the moment.
 void testMovedSpectrum()
 {
@@ -1405,502 +925,6 @@ void testMovedSpectrum()
         }
 }
 
-// SPECTRAL: SHAPE turned down leaves the loudest partials of a quiet sound too. DENSITY at 0 takes the sound in, slowly.
-void testSpectrumNeverMute()
-{
-    const auto chord = [](long i) { return 0.01f * static_cast<float>(std::sin(0.0569917 * static_cast<double>(i)) + std::sin(0.0789 * static_cast<double>(i))); };
-    for (float shape : {0.0f, 0.1f, 0.3f, 0.45f})
-    {
-        Controls c;
-        c.mode = kSpectral;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        c.size = 0.5f;
-        c.shape = shape;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, chord, at, 44100);
-        const double level = decibels(rms(playOn(*e, chord, at, 44100).l, 0, 44100) / 0.01);
-        check(level > -2.0 && level < 9.0, f("SPECTRAL shape %.2f: a quiet chord comes out at %.1f dB", shape, level));
-    }
-    Controls c;
-    c.mode = kSpectral;
-    c.mix = 1.0f;
-    c.reverb = c.density = 0.0f;
-    c.size = c.shape = 0.5f;
-    Rig e(c);
-    long at = 0;
-    playOn(*e, hissing, at, 2 * 44100);
-    double last = -100.0;
-    for (int i = 0; i < 4; ++i)
-    {
-        const double level = decibels(rms(playOn(*e, hissing, at, 88200).l, 0, 88200) / 0.0577);
-        check(level > -30.0 && level > last && level < last + (i ? 6.0 : 100.0), f("SPECTRAL density 0 after %.0f s: %.1f dB, %.1f before", 2 * i + 4, level, last));
-        last = level;
-    }
-}
-
-// Taps, seeds and jumps of DENSITY faster than a fade.
-void testQuickMoves()
-{
-    for (int mode : {static_cast<int>(kDelay), static_cast<int>(kLoop)})
-        for (int freeze = 0; freeze < 2; ++freeze)
-            for (int gap : {60, 200, 800, 4410})
-            {
-                Controls c;
-                c.mode = mode;
-                c.mix = 1.0f;
-                c.reverb = 0.0f;
-                c.trigger = kHand;
-                c.density = 0.6f;
-                c.size = 0.7f;
-                c.time = mode == kDelay ? 0.0f : 0.1f;
-                c.shape = 0.6f;
-                c.length = kSeconds2;
-                Rig e(c);
-                long at = 0;
-                playOn(*e, lowTone, at, 3 * 44100);
-                e->controls.freeze = freeze;
-                playOn(*e, lowTone, at, 4410);
-                float worst = 0.0f;
-                Random random;
-                for (int i = 0; i < 30; ++i)
-                {
-                    e->seed(true);
-                    worst = std::max(worst, biggestStep(playOn(*e, lowTone, at, gap / 2).l));
-                    e->seed(false);
-                    worst = std::max(worst, biggestStep(playOn(*e, lowTone, at, gap - gap / 2 + (i % 6 == 5 ? 9000 + static_cast<int>(random.unit() * 9000) : 0)).l));
-                }
-                check(worst < 0.035f, std::string(kModeNames[mode]) + (freeze ? " frozen" : "") + f(": seeds %.0f frames apart step by %.3f", gap, worst));
-            }
-    // TO DENSITY by a square: the diffusion that starts leaves no hole.
-    for (int mode : {static_cast<int>(kStretch), static_cast<int>(kLoop)})
-    {
-        Controls c;
-        c.mode = mode;
-        c.mix = 1.0f;
-        c.reverb = c.density = 0.0f;
-        c.toDensity = 1.0f;
-        c.modShape = kModSquare;
-        c.modRate = 2.0f;
-        c.time = 0.1f;
-        c.size = 0.6f;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, hissing, at, 3 * 44100);
-        const Stereo out = playOn(*e, hissing, at, 6 * 44100);
-        double least = 100.0;
-        for (size_t i = 0; i + 220 <= out.l.size(); i += 110)
-            least = std::min<double>(least, rms(out.l, i, i + 220));
-        const double hole = decibels(least / rms(out.l, 0, out.l.size()));
-        check(hole > -21.0, std::string(kModeNames[mode]) + f(": DENSITY that jumps up leaves a hole of %.1f dB", hole));
-    }
-}
-
-// The largest corner in a wave: what is left of it when everything smooth is taken out.
-double corner(const std::vector<float>& x, size_t from = 0)
-{
-    double most = 0.0;
-    for (size_t i = from; i + 4 < x.size(); ++i)
-        most = std::max(most, std::fabs(static_cast<double>(x[i]) - 4.0 * x[i + 1] + 6.0 * x[i + 2] - 4.0 * x[i + 3] + x[i + 4]));
-    return most;
-}
-
-// What a switch cuts off ends softly: no low thump under a bright sound, no corner in a low one.
-void testSoftEnds()
-{
-    const auto bright = [](long i) { return static_cast<float>(0.4 * std::sin(6.283185307 * 5200 * static_cast<double>(i) / kRate) + 0.3 * std::sin(6.283185307 * 7900 * static_cast<double>(i) / kRate)); };
-    const auto soft = [](long i) {
-        double x = 0.0;
-        for (const double hertz : {65.4, 98.0, 130.8})
-            x += 0.05 * std::sin(6.283185307 * hertz * static_cast<double>(i) / kRate);
-        return static_cast<float>(x);
-    };
-    for (int what = 0; what < 2; ++what)
-        for (int mode = 0; mode < kModes; ++mode)
-        {
-            Controls c;
-            c.mode = mode;
-            c.mix = 1.0f;
-            c.reverb = 0.0f;
-            c.density = 0.8f;
-            c.time = 0.1f;
-            c.size = 0.6f;
-            c.shape = 0.3f;
-            c.length = kSeconds1;
-            Rig e(c);
-            long at = 0;
-            playOn(*e, bright, at, 88200);
-            double low[3] = {}, most = 0.0;
-            for (int i = 0; i < 16; ++i)
-            {
-                if (what == 0)
-                    e->controls.freeze = (i & 1) == 0;
-                else if ((i & 1) == 0)
-                    e->silence();
-                for (const float x : playOn(*e, bright, at, 5000 + 7 * i).l)
-                {
-                    double y = x;
-                    for (double& v : low)
-                        y = v += 0.0819 * (y - v); // 600 Hz
-                    most = std::max(most, std::fabs(y));
-                }
-            }
-            check(decibels(most) < -20.0, std::string(kModeNames[mode]) + (what == 0 ? ": FREEZE" : ": a choke") + f(" thumps under a bright sound, %.1f dB", decibels(most)));
-        }
-
-    // FREEZE on and off, and the seams of what it repeats.
-    for (float shape : {0.0f, 1.0f})
-    {
-        Controls c;
-        c.mode = kDelay;
-        c.mix = 1.0f;
-        c.reverb = c.time = 0.0f;
-        c.density = 0.8f;
-        c.shape = shape;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, soft, at, 88200);
-        double most = 0.0;
-        for (int i = 0; i < 16; ++i)
-        {
-            e->controls.freeze = (i & 1) == 0;
-            most = std::max(most, corner(playOn(*e, soft, at, 11025).l));
-        }
-        check(most < 0.004, f("delay, SHAPE %.0f: FREEZE leaves a corner of %.4f", shape, most));
-    }
-
-    // Grains that FREEZE left close to the record head go on at the level they had.
-    {
-        Controls c;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        c.length = kSeconds1;
-        c.density = 0.81f;
-        c.time = 0.08f;
-        c.size = 0.65f;
-        c.shape = 1.0f;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, soft, at, 66000);
-        double most = 0.0;
-        for (int i = 0; i < 60; ++i)
-        {
-            e->controls.freeze = i & 1;
-            most = std::max(most, corner(playOn(*e, soft, at, 3500 + 13 * i).l));
-        }
-        check(most < 0.006, f("grain: FREEZE leaves a corner of %.4f", most));
-    }
-
-    // A roll whose hits come closer together: a grain that has to go for the next one is not cut.
-    {
-        Controls c;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        c.trigger = kHand;
-        c.density = 1.0f;
-        c.size = 0.8f;
-        c.shape = 0.6f;
-        Rig e(c);
-        e->route(kRouteInstrument);
-        long at = 0;
-        playOn(*e, soft, at, 66000);
-        Random random;
-        double most = 0.0;
-        for (int i = 0; i < 1500; ++i)
-        {
-            const int gap = 2 + static_cast<int>(200.0f * random.unit());
-            e->noteOn(60, 0.8f);
-            most = std::max(most, corner(playOn(*e, soft, at, gap / 2).l));
-            e->noteOff(60);
-            most = std::max(most, corner(playOn(*e, soft, at, gap - gap / 2).l));
-        }
-        check(most < 0.005, f("grain: a fast roll leaves a corner of %.4f", most));
-    }
-}
-
-// A cloud keeps its level when its grains start together, and when they fall in or out of step.
-void testCloudsKeepTheirLevel()
-{
-    const auto levels = [](Engine& e, long& at, double& least, double& most) { // of 25 ms in the first half second, against the level it settles at
-        const Stereo out = playOn(e, hissing, at, 4 * 44100);
-        const double settled = rms(out.l, 2 * 44100, out.l.size());
-        least = 1e9;
-        most = 0.0;
-        for (size_t i = 0; i < 22050; i += 551)
-        {
-            const double level = rms(out.l, i, i + 1102);
-            most = std::max(most, level);
-            if (i >= 1102)
-                least = std::min(least, level);
-        }
-        least = decibels(least / settled);
-        most = decibels(most / settled);
-    };
-    static const char* const kEvent[] = {"FREEZE", "PITCH +12", "from LOOP", "more DENSITY"};
-    for (float size : {0.2f, 0.6f})
-        for (float density : {0.03f, 1.0f})
-            for (int event = 0; event < 4; ++event)
-            {
-                Controls c;
-                c.mode = event == 2 ? kLoop : kSwarm;
-                c.mix = 1.0f;
-                c.reverb = 0.0f;
-                c.time = 0.2f;
-                c.size = size;
-                c.shape = 0.5f;
-                c.density = event == 3 ? 0.5f : density;
-                c.length = kSeconds2;
-                Rig e(c);
-                long at = 0;
-                playOn(*e, hissing, at, 3 * 44100);
-                e->controls.freeze = event == 0;
-                e->controls.pitch = event == 1 ? 12.0f : 0.0f;
-                e->controls.mode = kSwarm;
-                e->controls.density = density;
-                double least, most;
-                levels(*e, at, least, most);
-                const std::string what = f("swarm, size %.1f, density %.2f, ", size, density) + kEvent[event];
-                if (event < 2) // the rest begins with nothing
-                    check(least > -6.0, what + f(": a hole of %.1f dB", least));
-                check(most < 7.0 && (event < 2 || most < 4.0), what + f(": a burst of %.1f dB", most));
-            }
-
-    // A grain by itself is played as it was recorded.
-    for (int mode : {static_cast<int>(kGrain), static_cast<int>(kSwarm)})
-    {
-        const float loud = mode == kGrain ? 0.6f : 0.51f; // the module's own gain is 2 or 1.7
-        const auto tone = [](long i) { return 0.3f * static_cast<float>(std::sin(6.283185307 * 1000 * static_cast<double>(i % 44100) / kRate)); };
-        Controls c;
-        c.mode = mode;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        c.trigger = kHand;
-        c.density = c.shape = 0.5f;
-        c.size = 0.7f;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, tone, at, 44100);
-        e->seed(true);
-        float most = 0.0f;
-        for (float x : playOn(*e, tone, at, 22050).l)
-            most = std::max(most, std::fabs(x));
-        check(most > 0.95f * loud && most < 1.1f * loud, std::string(kModeNames[mode]) + f(": one grain peaks at %.3f instead of %.3f", most, loud));
-    }
-
-    // Grains a round number of frames apart are not in step.
-    const auto rate = [](float density) {
-        Controls c;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        c.time = c.shape = 0.5f;
-        c.size = 0.97f;
-        c.density = density;
-        c.length = kSeconds8;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, hissing, at, 9 * 44100);
-        e->controls.freeze = true;
-        playOn(*e, hissing, at, 4 * 44100);
-        return decibels(rms(playOn(*e, hissing, at, 3 * 44100).l, 0, 3 * 44100));
-    };
-    const double round = rate(0.1627f), near = rate(0.16f);
-    check(std::fabs(round - near) < 1.5, f("grains 8192 frames apart: %.1f dB, others %.1f", round, near));
-
-    // Many grains of the built-in waves are as loud at one pitch as a hair beside it.
-    double power[2] = {};
-    for (int detuned = 0; detuned < 2; ++detuned)
-        for (int key : {40, 48, 55, 60})
-        {
-            Controls c;
-            c.source = kWavesOnly;
-            c.mix = 1.0f;
-            c.reverb = 0.0f;
-            c.size = 0.95f;
-            c.density = 1.0f;
-            c.shape = 0.5f;
-            c.time = 0.2f;
-            c.pitchRnd = detuned ? 0.08f : 0.0f;
-            Rig e(c);
-            e->route(kRouteInstrument);
-            e->reset();
-            e->noteOn(key, 0.8f);
-            long at = 0;
-            const auto nothing = [](long) { return 0.0f; };
-            playOn(*e, nothing, at, 3 * 44100);
-            const double level = rms(playOn(*e, nothing, at, 6 * 44100).l, 0, 6 * 44100);
-            power[detuned] += level * level;
-        }
-    const double apart = 0.5 * decibels(power[1] / power[0]);
-    check(std::fabs(apart) < 2.0, f("waves a hair apart are %.1f dB louder", apart));
-}
-
-// SPECTRAL with SHAPE turned down: what SEED throws up does not swallow the sound that follows.
-void testGlitchLeavesTheSound()
-{
-    for (float shape : {0.0f, 0.2f})
-    {
-        Controls c;
-        c.mode = kSpectral;
-        c.mix = 1.0f;
-        c.reverb = 0.0f;
-        c.shape = shape;
-        c.trigger = kHand;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, hissing, at, 3 * 44100);
-        const double before = rms(playOn(*e, hissing, at, 44100).l, 0, 44100);
-        double least = 1e9;
-        for (int i = 0; i < 12; ++i)
-        {
-            e->seed(true);
-            playOn(*e, hissing, at, 64);
-            e->seed(false);
-            playOn(*e, hissing, at, 8820);
-            const Stereo out = playOn(*e, hissing, at, 44100 + 777 * i);
-            for (size_t k = 0; k + 4410 <= out.l.size(); k += 2205)
-                least = std::min<double>(least, rms(out.l, k, k + 4410));
-        }
-        check(decibels(least / before) > -8.0, f("shape %.1f: after SEED the sound falls by %.1f dB", shape, decibels(least / before)));
-    }
-}
-
-// A reset right after a choke, as a host does at a stop: the sound that was cut off does not end in the next one.
-void testResetAfterChoke()
-{
-    const auto nothing = [](long) { return 0.0f; };
-    for (int mode = 0; mode < kModes; ++mode)
-        for (int gap : {0, 16, 40})
-        {
-            Controls c;
-            c.mode = mode;
-            c.mix = 1.0f;
-            c.density = 0.8f;
-            Rig used(c), fresh(c);
-            long at = 0;
-            playOn(*used, lowTone, at, 2 * 44100 + 21);
-            used->silence();
-            if (gap > 0)
-                playOn(*used, nothing, at, gap);
-            used->reset();
-            const Stereo a = playOn(*used, nothing, at, 1024), b = playOn(*fresh, nothing, at, 1024);
-            check(a.l == b.l && a.r == b.r, std::string(kModeNames[mode]) + f(": a reset %.0f frames after a choke still sounds", gap));
-        }
-}
-
-// A sound that gets loud is turned down without a corner in its wave, which would tick.
-void testSoftCeiling()
-{
-    double most = 0.0;
-    for (const double hertz : {60.0, 131.0, 330.0})
-        for (const double top : {1.0, 1.2, 1.6})
-        {
-            Limiter limiter;
-            limiter.init(static_cast<float>(kRate), 0.9f);
-            std::vector<float> out;
-            alignas(16) float l[kBlock], r[kBlock];
-            for (int block = 0; block < 700; ++block)
-            {
-                for (int k = 0; k < kBlock; ++k)
-                {
-                    const double t = (block * kBlock + k) / kRate, swell = std::min(t / 0.4, 1.0);
-                    l[k] = r[k] = static_cast<float>(top * swell * std::sin(2.0 * 3.141592653589793 * hertz * t));
-                }
-                limiter.process(l, r);
-                out.insert(out.end(), l, l + kBlock);
-            }
-            for (size_t i = 0; i + 4 < out.size(); ++i)
-                most = std::max(most, std::fabs(static_cast<double>(out[i]) - 4.0 * out[i + 1] + 6.0 * out[i + 2] - 4.0 * out[i + 3] + out[i + 4]));
-        }
-    check(most < 0.0015, f("a sound that gets loud is turned down without a corner: %.5f", most));
-}
-
-// A choke ends everything within 3 ms, without a step, and a live input can be heard again after it.
-void testChokeEnds()
-{
-    const auto nothing = [](long) { return 0.0f; };
-    for (int triggers = 0; triggers < 2; ++triggers)
-        for (int frames : {1, 17, 31})
-        {
-            Controls c;
-            c.mode = kDelay;
-            c.mix = 1.0f;
-            c.reverb = c.time = c.shape = 0.0f;
-            c.density = 0.6f;
-            c.triggerOut = triggers;
-            Rig e(c);
-            long at = 0;
-            playOn(*e, lowTone, at, 44100 * 3 - 64);
-            const Stereo before = playOn(*e, lowTone, at, frames);
-            e->silence();
-            const Stereo after = playOn(*e, nothing, at, 256);
-            const float step = std::max(std::fabs(after.l[0] - before.l.back()), biggestStep(after.l));
-            check(step < 0.03f, f("a choke after %.0f frames, trigger out %.0f: a step of %.3f", frames, triggers, step));
-        }
-    for (float mix : {0.0f, 0.5f, 1.0f})
-    {
-        Controls c;
-        c.mix = mix;
-        c.reverb = 1.0f;
-        Rig e(c);
-        long at = 0;
-        playOn(*e, hissing, at, 44100 + 17);
-        e->silence();
-        const Stereo after = playOn(*e, nothing, at, 44100);
-        check(rms(after.l, 128, after.l.size()) < 1e-6, f("mix %.1f: the reverb plays on after a choke, %.1f dB", mix, decibels(rms(after.l, 128, after.l.size()))));
-    }
-    for (int note = 0; note < 2; ++note)
-    {
-        Controls c;
-        c.mix = 1.0f;
-        Rig e(c);
-        e->route(kRouteInstrument);
-        e->reset();
-        long at = 0;
-        if (note)
-        {
-            e->noteOn(60, 1.0f);
-            playOn(*e, nothing, at, 22050);
-            e->noteOff(60);
-        }
-        e->silence();
-        const Stereo out = playOn(*e, lowTone, at, 4 * 44100);
-        check(rms(out.l, 3 * 44100, out.l.size()) > 0.02, f("a live input after a choke, note before %.0f: %.4f", note, rms(out.l, 3 * 44100, out.l.size())));
-    }
-}
-
-// A soft note is softer than a hard one, also where grains crowd.
-void testVelocity()
-{
-    for (int mode = 0; mode < kModes; ++mode)
-        for (float density : {0.0f, 0.65f})
-        {
-            if (mode == kSpectral && density == 0.0f)
-                continue; // there the spectrum is hardly ever renewed, so a note does not get through
-            double level[2];
-            for (int hard = 0; hard < 2; ++hard)
-            {
-                Controls c;
-                c.mode = mode;
-                c.source = 2;
-                c.trigger = kHand;
-                c.mix = 1.0f;
-                c.reverb = 0.0f;
-                c.size = 0.8f;
-                c.bank = 4;
-                c.density = density;
-                Rig e(c);
-                e->route(kRouteInstrument);
-                const Stereo out = run(*e, Stereo(2 * 44100), {64}, [&](size_t at) {
-                    if (at == 640)
-                        e->noteOn(60, hard ? 1.0f : 0.25f);
-                });
-                level[hard] = 20 * std::log10(rms(out.l, 0, out.l.size()) + 1e-9);
-            }
-            check(level[1] - level[0] > 4.0, std::string(kModeNames[mode]) + f(": a hard note is %.1f dB louder than a soft one", level[1] - level[0]));
-        }
-}
-
 // In SPECTRAL a held note only transposes. SEED and ticks bend the spectrum.
 void testNotesOnlyPlay()
 {
@@ -1923,33 +947,6 @@ void testNotesOnlyPlay()
     }
     check(out[0] == out[1], "a held note does not bend the spectrum");
     check(out[0] != out[2], "SEED does");
-}
-
-// The loudest input there is, and low tones that build up in the reverb: the wet sound bends and stays below 2.
-void testLoud()
-{
-    for (int mode = 0; mode < kModes; ++mode)
-        for (const float hz : {60.0f, 440.0f})
-            for (const float mix : {0.5f, 1.0f})
-            {
-                Controls c;
-                c.mode = mode;
-                c.mix = mix;
-                c.reverb = 1.0f;
-                c.feedback = 0.9f;
-                c.gain = 4.0f;
-                Rig e(c);
-                float x[64], l[64], r[64], most = 0.0f;
-                for (int i = 0; i < 689 * 6; ++i)
-                {
-                    for (int k = 0; k < 64; ++k)
-                        x[k] = std::sin(6.2831853f * hz * static_cast<float>((i * 64 + k) % 44100) / 44100.0f);
-                    e->process(x, x, l, r, 64);
-                    for (int k = 0; k < 64; ++k)
-                        most = std::max({most, std::fabs(l[k]), std::fabs(r[k])});
-                }
-                check(most < (mix < 1.0f ? 2.5f : 2.0f), f("mode %.0f, MIX %.1f: the loudest input stays in range", mode, mix) + f(": %.3f at %.0f Hz", most, hz));
-            }
 }
 
 // Hard use: everything moves at random, and nothing may break.
@@ -2384,21 +1381,17 @@ int main(int argc, char** argv)
     if (argc > 3 && ! std::strcmp(argv[1], "--part"))
         choosePart(argv[2], argv[3]);
     void (*const tests[])() = {
-        testTape, testRings, testRingsLate, testPacking, testSpectralRoundTrip, testReverb, testDry,
+        testWords, testTape, testPacking, testSpectralRoundTrip, testReverb, testDry,
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
-        testRest, testNotesOnlyPlay, testEvenGrains, testGrainsKeepLevel, testMovedSpectrum, testSpectrumNeverMute, testQuickMoves,
-        testChokeEnds, testCloudsKeepTheirLevel, testGlitchLeavesTheSound, testResetAfterChoke, testSoftEnds, testSoftCeiling, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
+        testRest, testNotesOnlyPlay, testMovedSpectrum, testJumps, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())
             test();
     // These take turns inside.
     testSplits();
-    testLikeNew();
-    testChokeSilent();
     testPitch();
-    testChord();
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

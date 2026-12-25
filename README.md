@@ -83,8 +83,8 @@ The panel writes everything small, Mod>Time as "time, by mod" and Time Rnd as "t
   only set the amount of the modulation.
 - **Character** is Clean, 12-bit, Tape (12-bit and darker) or Worn tape (companded, saturated, with wow and flutter). It
   colours the recording and the feedback. The dry sound stays as it is.
-- **Feedback** repeats what is heard. From about two thirds of the way it can sustain itself, above all with dense grains. A
-  limiter holds it.
+- **Feedback** repeats what is heard. With dense grains it can sustain itself from about 40 % up. A limiter
+  holds it.
 - **Buffer** on Auto is 4, 8, 10.7 or 16 seconds, by character. Fixed lengths are 1 to 16 seconds. Mono doubles them.
 - **Right Out** on Trigger sends a short pulse for each grain on the right channel, to drive something else.
 
@@ -105,8 +105,8 @@ the pitch of the recording.
 
 ## Saved with the project
 
-A frozen recording and the four memories are part of the project, packed without loss. Four seconds on the clean tape take
-about 0.4 MB. 16 seconds on worn tape take about 0.9 MB.
+A frozen recording and the four memories are part of the project, packed without loss. In a test with drums and chords,
+four seconds on the clean tape took 0.2 MB and 16 seconds on worn tape 0.5 MB. Dense music takes more, up to 2.8 MB.
 
 ## Install
 
@@ -137,9 +137,8 @@ docker run --rm -v "$PWD":/work -w /work sp16-toolchain:v2-gcc13 cmake --build b
 ```
 
 `cirrus-plugin-test <plug-in> --render FOLDER` writes a WAV of every preset, and `--shots FOLDER` pictures of the panel.
-`cirrus-quality` measures noise, distortion, images and folding in every character, and the clicks and thumps that each
-control makes when it is switched while a tone plays. It fails above its limits. Both test programs take `--part I N` and
-`cirrus-quality` the name of a part, so that parts can run side by side.
+Both test programs take `--part I N`, so that parts can run side by side. The plug-in test also compares every preset with the
+fingerprints in `tests/sounds.inc`, because the sound of Cirrus is settled ([why](docs/design.md#the-sound-is-settled)).
 
 ## Cost
 

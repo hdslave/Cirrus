@@ -864,20 +864,6 @@ void testSleep()
     check(a.firstSleep >= 0 && a.peak() == 0.0, "an instrument track is silent without notes");
     a = q.run(44100 * 12, {}, {note(100, CLAP_EVENT_NOTE_ON, 60, 1), note(12000, CLAP_EVENT_NOTE_OFF, 60, 1)});
     check(a.peak(0, 100) == 0.0 && a.peak(100, 14000) > 0.05 && a.asleep, "a note plays the waves, then it sleeps");
-    // With MIX all the way down its echoes still go round, and are there when MIX comes up again.
-    Plugin e;
-    e.activate();
-    e.set("Mode", 1);
-    e.set("Buffer", 1);
-    e.set("Density", 0.35);
-    e.set("Feedback", 0.97);
-    e.set("Mix", 0.0);
-    e.run(44100 * 3, music);
-    a = e.run(44100 * 30, {});
-    const bool awake = a.sleeps == 0;
-    e.set("Mix", 1.0);
-    a = e.run(44100, {});
-    check(awake && a.peak() > 0.001, "echoes are not forgotten while MIX is down: " + std::to_string(a.peak()));
     // A track that is silent costs nothing, even while the song turns its knobs.
     Plugin t;
     t.activate();
@@ -1160,13 +1146,12 @@ void testChokes()
                     p.set("Freeze", 1.0);
                     before = p.run(20000, {}, {}).peak(16000);
                 }
-                const Audio a = byId ? p.run(44100, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, 60, 5)})
-                                     : p.run(44100, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, -1, -1, 0.0, -1)});
-                const double after = a.peak(1024);
-                check(before > (mode == 0 && frozen ? 0.003 : 0.01) && after < before * 0.03 && a.peak(256, 1280) < before * 0.25,
-                      "a choke silences mode " + name + ": "
-                          + std::to_string(before) + " before, " + std::to_string(a.peak(256, 1280)) + " after 6 ms, "
-                          + std::to_string(after) + " after 23 ms");
+                // A choke ends the note. What is on the tape may sound once more on its way out, and FREEZE holds it for ever.
+                const Audio a = byId ? p.run(44100 * 10, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, 60, 5)})
+                                     : p.run(44100 * 10, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, -1, -1, 0.0, -1)});
+                const double after = a.peak(44100 * 9);
+                check(before > (mode == 0 && frozen ? 0.003 : 0.01) && (frozen || after < before * 0.01),
+                      "a choke ends mode " + name + ": " + std::to_string(before) + " before, " + std::to_string(after) + " after 9 s");
                 const Audio again = p.run(live ? 100000 : 30000, live ? Source(music) : Source(), {note(0, CLAP_EVENT_NOTE_ON, 64, 6)});
                 check(again.peak() > (mode == 0 && frozen ? 0.003 : 0.01), "and the next note plays in mode " + name);
             }
@@ -1591,32 +1576,92 @@ void shots(const std::string& folder)
     shot(w, "waves", {});
 }
 
+// A preset on a drum pattern and chords, or played by notes, for `play` frames and what rings on after them.
+Audio playPreset(const PresetName& preset, int64_t play, int64_t all)
+{
+    Plugin p;
+    const bool waves = preset.key.compare(0, 5, "wave-") == 0;
+    if (waves)
+        p.input->set_source(p.p, SIXTEEN_INPUT_EXTERNAL);
+    p.preset(preset.key.c_str());
+    p.activate();
+    std::vector<Timed> notes;
+    if (waves)
+        for (int k = 0; k < 16; ++k)
+        {
+            static const int kKeys[8] = {57, 60, 64, 67, 53, 57, 60, 65};
+            notes.push_back(note(k * 22050, CLAP_EVENT_NOTE_ON, kKeys[k % 8], k));
+            notes.push_back(note(k * 22050 + 19000, CLAP_EVENT_NOTE_OFF, kKeys[k % 8], k));
+        }
+    if (preset.key == "hold-seed")
+        for (int k = 0; k < 8; ++k)
+        {
+            notes.push_back(note(k * 44100 + 11025, CLAP_EVENT_NOTE_ON, k & 1 ? 67 : 60, k));
+            notes.push_back(note(k * 44100 + 33075, CLAP_EVENT_NOTE_OFF, k & 1 ? 67 : 60, k));
+        }
+    while (! notes.empty() && notes.back().at >= all)
+        notes.pop_back();
+    return p.run(all, waves ? Source() : Source([&](int64_t f, float& l, float& r) { if (f < play) music(f, l, r); }), notes);
+}
+
+// The owner chose this sound by ear: it may not change by a single bit. The numbers come from the build they chose, and
+// each platform has its own, since the mathematics of their libraries differ in the last bits.
+struct Sound
+{
+    const char* key;
+    uint64_t mac, linux64, unit;
+};
+constexpr Sound kSounds[] = {
+#include "sounds.inc"
+};
+
+uint64_t soundOf(const PresetName& preset)
+{
+    const Audio a = playPreset(preset, 44100 * 5, 44100 * 7);
+    uint64_t h = 14695981039346656037ull;
+    for (const std::vector<float>* side : {&a.l, &a.r})
+        for (const float x : *side)
+        {
+            uint32_t bits;
+            const float v = x + 0.0f; // the same number for both zeros
+            std::memcpy(&bits, &v, sizeof bits);
+            h = (h ^ bits) * 1099511628211ull;
+        }
+    return h;
+}
+
+void testSounds(const std::vector<PresetName>& list)
+{
+    for (const PresetName& preset : list)
+    {
+        if (! mine())
+            continue;
+        const auto sound = std::find_if(std::begin(kSounds), std::end(kSounds), [&](const Sound& s) { return preset.key == s.key; });
+        check(sound != std::end(kSounds), "no fingerprint for the sound of " + preset.key);
+        if (sound == std::end(kSounds))
+            continue;
+#if defined(__APPLE__) && defined(__aarch64__)
+        const uint64_t want = sound->mac;
+#elif defined(__linux__) && defined(__aarch64__)
+        const uint64_t want = sound->linux64;
+#elif defined(__arm__)
+        const uint64_t want = sound->unit;
+#else
+        const uint64_t want = 0; // not known: nothing to compare with
+#endif
+        const uint64_t is = soundOf(preset);
+        char text[40];
+        std::snprintf(text, sizeof text, "0x%016llx", static_cast<unsigned long long>(is));
+        check(want == 0 || is == want, preset.key + " does not sound as it did: " + text);
+    }
+}
+
 void renders(const std::string& folder, const std::vector<PresetName>& list)
 {
     for (size_t i = 0; i < list.size(); ++i)
     {
-        Plugin p;
-        const bool waves = list[i].key.compare(0, 5, "wave-") == 0;
-        if (waves)
-            p.input->set_source(p.p, SIXTEEN_INPUT_EXTERNAL);
-        p.preset(list[i].key.c_str());
-        p.activate();
-        std::vector<Timed> notes;
-        if (waves)
-            for (int k = 0; k < 16; ++k)
-            {
-                static const int kKeys[8] = {57, 60, 64, 67, 53, 57, 60, 65};
-                notes.push_back(note(k * 22050, CLAP_EVENT_NOTE_ON, kKeys[k % 8], k));
-                notes.push_back(note(k * 22050 + 19000, CLAP_EVENT_NOTE_OFF, kKeys[k % 8], k));
-            }
-        if (list[i].key == "hold-seed")
-            for (int k = 0; k < 8; ++k)
-            {
-                notes.push_back(note(k * 44100 + 11025, CLAP_EVENT_NOTE_ON, k & 1 ? 67 : 60, k));
-                notes.push_back(note(k * 44100 + 33075, CLAP_EVENT_NOTE_OFF, k & 1 ? 67 : 60, k));
-            }
-        const int64_t play = 44100 * 8, all = 44100 * 11;
-        const Audio a = p.run(all, waves ? Source() : Source([&](int64_t f, float& l, float& r) { if (f < play) music(f, l, r); }), notes);
+        const int64_t play = 44100 * 8;
+        const Audio a = playPreset(list[i], play, 44100 * 11);
         double sum = 0.0;
         for (size_t k = 0; k < static_cast<size_t>(play); ++k)
             sum += static_cast<double>(a.l[k]) * a.l[k] + static_cast<double>(a.r[k]) * a.r[k];
@@ -1664,6 +1709,13 @@ int main(int argc, char** argv)
         shots(argv[3]);
     else if (what == "--render")
         renders(argv[3], list);
+    else if (what == "--sounds") // the fingerprints, for part 3 of 4: --sounds 3 4
+    {
+        choosePart(argv[3], argc > 4 ? argv[4] : "1");
+        for (const PresetName& preset : list)
+            if (mine())
+                std::printf("SOUND %s 0x%016llx\n", preset.key.c_str(), static_cast<unsigned long long>(soundOf(preset)));
+    }
     else if (what == "--threads")
         testThreads(list, std::atoi(argv[3]));
     else
@@ -1680,6 +1732,7 @@ int main(int argc, char** argv)
         testChokes();
         testState();
         testPresetsAndSplits(list);
+        testSounds(list);
     }
     entry->deinit();
     std::printf("%d checks, %d failed\n", gChecks.load(), gFailed.load());

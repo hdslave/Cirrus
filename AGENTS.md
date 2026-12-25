@@ -7,6 +7,9 @@ id is in `src/plugins.h`. The SP-16 build is `Cirrus.clap`: 32-bit ARM, soft-flo
 
 - **Fixed for saved projects.** Parameter ids, choice orders, ranges and preset keys never change once released. Add new
   ones at the end.
+- **The sound is settled.** The owner chose it by ear. A change for speed or tidiness may not move one bit of the output, and
+  a change to the sound, also one that measures better, waits for the owner's word. `tests/sounds.inc` holds the fingerprints.
+  Never renew them to make a test pass. `docs/design.md` lists the rough edges that belong to it.
 - **Same output for every block size.** The wet path runs in fixed blocks of 32 frames, and rest begins and ends on an exact
   frame. `tests/plugin_test.cpp` renders every preset in split blocks and compares.
 - **The audio thread** never allocates, locks or opens files. `Engine::capture` and `recall` run on the main thread and
