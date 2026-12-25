@@ -48,10 +48,11 @@ inline float softClip(float x) { return x < -3.0f ? -1.0f : (x > 3.0f ? 1.0f : s
 
 struct Random
 {
+    static constexpr uint32_t kFactor = 1664525u, kOffset = 1013904223u;
     uint32_t state = 0x21;
     uint32_t word()
     {
-        state = state * 1664525u + 1013904223u;
+        state = state * kFactor + kOffset;
         return state;
     }
     float unit() { return static_cast<float>(word() >> 8) * (1.0f / 16777216.0f); } // 0 .. 1

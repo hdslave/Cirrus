@@ -25,16 +25,30 @@ CIRRUS_NOINLINE void allPass(Line& line, int delay, float g, float* x)
 }
 
 // Adds `level` times what the line held `delay` frames ago, in between frames.
-CIRRUS_NOINLINE void addFrom(const Line& line, float delay, float level, const float* x, float* out)
+CIRRUS_NOINLINE void addFrom(Line& line, float delay, float level, const float* x, float* out)
 {
     const int whole = static_cast<int>(delay);
     const F4 f = splat(delay - static_cast<float>(whole)), g = splat(level);
+    if (line.stale)
+        line.freshen(whole + 1, kBlock + 1);
     const float* later = line.before(whole + 1); // the older of the two neighbours
     for (int i = 0; i < kBlock; i += 4)
     {
         const F4 b = load(later + i), a = load(later + i + 1);
         store(out + i, load(x + i) + (a + (b - a) * f) * g);
     }
+}
+
+// For lines whose all-passes read `length` frames back: true while there is more to wipe.
+CIRRUS_NOINLINE bool freshen(Line* line, const int* length, int count)
+{
+    bool more = false;
+    for (int i = 0; i < count; ++i)
+    {
+        line[i].freshen(length[i], kBlock);
+        more = more || line[i].stale;
+    }
+    return more;
 }
 
 inline void lowPass(float* x, float& state, float coefficient)
@@ -70,8 +84,6 @@ void Reverb::init(float sampleRate, float* memory)
 {
     sampleRate_ = sampleRate;
     scale_ = sampleRate / 48000.0f;
-    memory_ = memory;
-    floats_ = floatsNeeded(sampleRate);
     for (int i = 0; i < kLines; ++i)
     {
         length_[i] = std::max(scaled(kRoom[i], scale_), kBlock + 2);
@@ -86,7 +98,12 @@ void Reverb::init(float sampleRate, float* memory)
 
 void Reverb::clear()
 {
-    std::memset(memory_, 0, floats_ * sizeof(float));
+    for (Line& line : line_)
+        line.clear();
+    // The first is short, and also written behind the place where it is read.
+    std::memset(line_[0].data, 0, sizeof(float) * static_cast<size_t>(line_[0].size + Line::kGuard));
+    line_[0].stale = false;
+    stale_ = true;
     lp1_ = lp2_ = 0.0f;
     send_.now = 0.0f;
     quiet_ = 1000;
@@ -100,6 +117,8 @@ void Reverb::process(const float* l, const float* r, float send, float time, flo
         std::memset(outR, 0, sizeof(float) * kBlock);
         return;
     }
+    if (stale_)
+        stale_ = freshen(line_, length_, kLines);
     const float slow = slow_.step(0.5f * kBlock / sampleRate_), slower = slower_.step(0.3f * kBlock / sampleRate_);
 
     alignas(16) float in[kBlock], x[kBlock];
@@ -182,15 +201,12 @@ size_t Diffuser::floatsNeeded(float sampleRate)
 
 void Diffuser::init(float sampleRate, float* memory)
 {
-    memory_ = memory;
-    floats_ = floatsNeeded(sampleRate);
     for (int i = 0; i < 8; ++i)
     {
         length_[i] = std::max(scaled(kSmear[i], sampleRate / 32000.0f), kBlock);
         line_[i].place(memory, scaled(kSmear[i], sampleRate / 32000.0f));
         memory += Line::floatsFor(scaled(kSmear[i], sampleRate / 32000.0f));
     }
-    std::memset(memory_, 0, floats_ * sizeof(float));
     amount_.now = 0.0f;
 }
 
@@ -199,7 +215,13 @@ void Diffuser::process(float* l, float* r, float amount)
     if (amount <= 0.0f && amount_.now <= 0.0f)
         return;
     if (amount_.now <= 0.0f)
-        std::memset(memory_, 0, floats_ * sizeof(float));
+    {
+        for (Line& line : line_)
+            line.clear();
+        stale_ = true;
+    }
+    if (stale_)
+        stale_ = freshen(line_, length_, 8);
     const Ramp::Line a = amount_.to(amount);
     float* const side[2] = {l, r};
     for (int c = 0; c < 2; ++c)
@@ -264,18 +286,22 @@ void PitchShifter::init(float sampleRate, int16_t* memory)
     tape_.stereo = true;
     scale_ = std::min(sampleRate / 32000.0f, 1.9f);
     size_ = 2047.0f * scale_;
+    used_ = true;
     clear();
 }
 
 void PitchShifter::clear()
 {
-    std::memset(tape_.data, 0, wordsNeeded() * sizeof(int16_t));
+    if (used_)
+        std::memset(tape_.data, 0, wordsNeeded() * sizeof(int16_t));
+    used_ = false;
     tape_.head = 0;
     tape_.recorded = kFrames;
 }
 
 void PitchShifter::process(float* l, float* r, float ratio, float size, float mix)
 {
+    used_ = true;
     size_ += ((128.0f + 1919.0f * size * size * size) * scale_ - size_) * 0.05f;
     tape_.write(l, r, kClean, 0.5f, 0.5f); // half the level, so that peaks above full scale pass
     if (mix <= 0.0f)

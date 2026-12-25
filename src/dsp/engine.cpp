@@ -17,6 +17,7 @@ constexpr float kForgetInput = 10.0f;                    // seconds
 constexpr int kDuckBlocks = 6;                           // 4 ms at 44.1 kHz
 constexpr float kDelaySize = 0.99f, kGrainSize = 0.98f;
 constexpr int kMargin = 4096; // frames
+constexpr bool kNoneBlank[2] = {};
 
 inline size_t aligned(size_t bytes) { return (bytes + 63) & ~static_cast<size_t>(63); }
 
@@ -121,6 +122,7 @@ bool Engine::init(double sampleRate)
     gain_.init(sampleRate_);
     standbyState_.store(kFreeBuffer, std::memory_order_relaxed);
     layout_ = Layout();
+    tape_.words = 0;
     frozen_ = false;
     reset();
     return true;
@@ -473,6 +475,8 @@ Engine::Layout Engine::wantedLayout() const
 void Engine::change()
 {
     const Layout wanted = wantedLayout();
+    if (tape_.words == 0) // FREEZE was on from the start: DELAY would look for the end of a tape without a length for ever
+        tape_.words = wanted.words;
     const bool arrives = standbyState_.load(std::memory_order_acquire) == kReady;
     const bool relayout = ! (wanted == layout_) && ! frozen_;
     const bool remode = controls.mode != mode_ && ! (holdFreeze_ && holdBlocks_ < 8);
@@ -1198,7 +1202,7 @@ void Engine::show(int part, bool on)
         {
             const int first = bands_[i], end = bands_[i + 1];
             float m = 0.0f;
-            for (int b = first; on && b <= std::max(end - 1, first); b += 1 + (end - first) / 12)
+            for (int b = first; on && x && b <= std::max(end - 1, first); b += 1 + (end - first) / 12)
                 m = std::max(m, x[b]);
             // A full-scale sine is about 1,250 high: -72 dB .. 0 dB.
             uint32_t bits;
@@ -1241,7 +1245,7 @@ namespace
 // The seven textures of each side and how fast their partials turn, one after the other.
 constexpr size_t kTextureBytes = 2 * (static_cast<size_t>(Spectral::kTextures) * Spectral::kHalf * sizeof(float) + Spectral::kHalf * sizeof(uint16_t));
 
-void packTextures(Recording& to, const float* const textures[2], const uint16_t* const turns[2])
+void packTextures(Recording& to, const float* const textures[2], const uint16_t* const turns[2], const bool blank[2])
 {
     const size_t levels = static_cast<size_t>(Spectral::textureFloats()) * sizeof(float);
     const size_t steps = Spectral::kHalf * sizeof(uint16_t);
@@ -1249,8 +1253,13 @@ void packTextures(Recording& to, const float* const textures[2], const uint16_t*
     uint8_t* p = to.textures.data();
     for (int i = 0; i < 2; ++i)
     {
-        std::memcpy(p, textures[i], levels);
-        std::memcpy(p + levels, turns[i], steps);
+        if (blank[i])
+            std::memset(p, 0, levels + steps);
+        else
+        {
+            std::memcpy(p, textures[i], levels);
+            std::memcpy(p + levels, turns[i], steps);
+        }
         p += levels + steps;
     }
 }
@@ -1312,7 +1321,7 @@ bool Engine::capture(Recording& to) const
         to.frames = standby_.recorded;
         to.audio.assign(pendingData_, pendingData_ + static_cast<size_t>(standby_.recorded) * (l.stereo ? 2 : 1));
         if (standby_.textures)
-            packTextures(to, pendingTextures_, pendingTurns_);
+            packTextures(to, pendingTextures_, pendingTurns_, kNoneBlank);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (generation_.load(std::memory_order_relaxed) == waiting)
             return true;
@@ -1338,7 +1347,8 @@ bool Engine::capture(Recording& to) const
         {
             const float* const textures[2] = {spectral_.textures(0), spectral_.textures(1)};
             const uint16_t* const turns[2] = {spectral_.turns(0), spectral_.turns(1)};
-            packTextures(to, textures, turns);
+            const bool blank[2] = {spectral_.blank(0), spectral_.blank(1)}; // read before the textures
+            packTextures(to, textures, turns, blank);
         }
         {
             const int channels = to.stereo ? 2 : 1;

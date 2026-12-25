@@ -52,6 +52,17 @@ CIRRUS_INLINE float peakOf(F4 a)
     m = vpmax_f32(m, m);
     return vget_lane_f32(m, 0);
 }
+// Reads between neighbours at four places: x[i] + (x[i + 1] - x[i]) * f for the places i + f, which are not negative.
+CIRRUS_INLINE F4 between(const float* x, F4 at)
+{
+    const int32x4_t whole = vcvtq_s32_f32(at.v);
+    int32_t i[4];
+    vst1q_s32(i, whole);
+    const float32x4_t f = vsubq_f32(at.v, vcvtq_f32_s32(whole));
+    const float32x4x2_t t =
+        vuzpq_f32(vcombine_f32(vld1_f32(x + i[0]), vld1_f32(x + i[1])), vcombine_f32(vld1_f32(x + i[2]), vld1_f32(x + i[3])));
+    return {vaddq_f32(t.val[0], vmulq_f32(vsubq_f32(t.val[1], t.val[0]), f))};
+}
 #else
 struct F4
 {
@@ -94,6 +105,16 @@ CIRRUS_INLINE float peakOf(F4 a)
     for (int i = 1; i < 4; ++i)
         m = a.v[i] > m ? a.v[i] : m;
     return m;
+}
+CIRRUS_INLINE F4 between(const float* x, F4 at)
+{
+    F4 r;
+    for (int k = 0; k < 4; ++k)
+    {
+        const int i = static_cast<int>(at.v[k]);
+        r.v[k] = x[i] + (x[i + 1] - x[i]) * (at.v[k] - static_cast<float>(i));
+    }
+    return r;
 }
 #endif
 
