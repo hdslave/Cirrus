@@ -26,7 +26,7 @@ build() {
     ${CXX:-c++} $flags "$@" -c tests/plugin_test.cpp -o "$out/$kind-plugin_test.o" &
     wait
     dsp=
-    for f in src/dsp/*.cpp src/packing.cpp; do dsp="$dsp $out/$kind-$(basename "$f" .cpp).o"; done
+    for f in src/dsp/*.cpp src/packing.cpp src/canvas.cpp src/weather.cpp; do dsp="$dsp $out/$kind-$(basename "$f" .cpp).o"; done
     ${CXX:-c++} "$@" -shared $objects -o "$out/$kind.clap"
     ${CXX:-c++} "$@" "$out/$kind-dsp_test.o" $dsp -o "$out/$kind-dsp"
     ${CXX:-c++} "$@" "$out/$kind-plugin_test.o" -ldl -lpthread -o "$out/$kind-plugin"
