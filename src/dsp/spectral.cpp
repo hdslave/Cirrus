@@ -793,7 +793,9 @@ CIRRUS_NOINLINE void Spectral::quantize(Side& c, float* x, int from, int to)
             for (int i = 0; i < kBins; i += 4)
                 most = vmax(most, load(x + i));
         norm_ = peakOf(most);
-        c.loudest = coarse ? std::max(norm_, c.loudest * kFade) : 0.0f;
+        // A glitch throws some partials far up. Steps as coarse as that would swallow the sound for a second afterwards.
+        if (! now_.glitch)
+            c.loudest = coarse ? std::max(norm_, c.loudest * kFade) : 0.0f;
     }
     if (coarse)
     {

@@ -46,7 +46,9 @@ Grains that overlap add up. Those that play different things add up like noise, 
 of their number, keeps that level. Those that read the same place at the same moment are in step and add up in full: up to
 14 dB more with long, dense grains, which the limiter would then press flat. So GRAIN and SWARM look in every block where
 their grains read. They add up the levels of those that are within 1.5 ms of each other, and the root of the sums' squares
-tells how loud all grains are together. What is well above a single grain is turned down. This holds as well while TIME is
+tells how loud all grains are together. Grains of the built-in waves are in step at the same pitch and phase, so there the
+sum is one of arrows. What is well above a single grain is turned down, within a few milliseconds: a cloud that starts does
+not burst, and one that falls out of step at FREEZE or a turn of PITCH leaves no hole. This holds as well while TIME is
 modulated or a little random, while the recording is still short, and with FREEZE. Dense sound stays within about 6 dB of the
 input, and FEEDBACK can go up to .7 or more before a sound sustains itself, where it was a third of the knob.
 
@@ -141,7 +143,7 @@ backwards while they fade. That keeps the pitch. A level that is held and let go
 backwards puts a corner into a low sound, so there the way the wave was going is added for a moment.
 
 Short edges of grains, echoes and slices are round, not straight, at the same speed. A grain that has to go because the
-next hit comes sooner than the last one did ends within 3 ms in one of 8 spare places.
+next hits come fast ends softly, within half a millisecond or more, in one of 8 spare places if its own is taken.
 
 A choke silences everything at once, reverb included, within 3 ms. After it a live input is heard again. It forgets the
 recording unless FREEZE is on, and the up to 31 frames of input that wait for their block, which high feedback would build

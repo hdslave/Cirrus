@@ -252,7 +252,7 @@ void GrainPool::startShaped(const Context& c, const Trigger& t, const Shape& s, 
 // one of the places the shaped grains do not use.
 void GrainPool::putAside(const Grain& g)
 {
-    constexpr int kFade = 128;
+    constexpr int kFade = 32;
     const uint64_t free = ~live_ & (((uint64_t{1} << kMost) - 1) & ~((uint64_t{1} << kShaped) - 1));
     if (! g.active() || g.envelope.last * g.steal < 1e-4f || free == 0)
         return;
@@ -266,7 +266,8 @@ void GrainPool::putAside(const Grain& g)
 // Lines the grains up so that the next one to be replaced is nearly over by the time it is needed.
 void GrainPool::sortAfterStart(const Context& c, int at, bool single)
 {
-    const int interval = sinceStart_;
+    constexpr int kSoftest = 24; // a grain that has not ended when the next hit takes its place goes on aside
+    const int interval = std::max(sinceStart_, kSoftest);
     auto grain = [&](int i) -> Grain& { return grains_[order_[i]]; };
     if (single)
     {
@@ -519,33 +520,50 @@ void GrainPool::release()
 // tell how loud the grains are together, however TIME, PITCH and FREEZE have spread them.
 void GrainPool::endBlock(bool cloud)
 {
-    constexpr int kPlaces = 128; // the tape goes around them many times: neighbours by chance hardly matter
-    constexpr int kWide = 6;     // 64 frames, 1.5 ms, for each
+    constexpr int kPlaces = 128;
+    constexpr int kWide = 6;  // 64 frames, 1.5 ms, for each
+    constexpr int kRound = 7; // the tape goes around them again and again, each time 37 places on: neighbours by chance
+    constexpr int kPitches = 16;
     alignas(16) float sums[kPlaces] = {};
+    float alone[kPitches] = {}, up[kPitches] = {}, along[kPitches] = {};
+    bool waves = false;
     each([&](Grain& g) {
         g.done = 0; // a silent grain gets its place in the block when it starts
         const float level = g.share * g.envelope.last * g.steal;
-        int place = g.position, first = place >> kWide, second = first + 1;
-        if (g.wave) // in step at the same pitch and in the same eighth of a period
+        if (g.wave) // of one pitch: the sum of their arrows, but no less than chance makes of the overtones
         {
+            waves = true;
             uint32_t pitch;
             std::memcpy(&pitch, &g.reader.frequency, sizeof pitch);
-            place = static_cast<int>(g.reader.phase * static_cast<float>(8 << kWide));
-            const int row = static_cast<int>(pitch * 2654435761u >> 29) * 8;
-            first = row + (place >> kWide & 7);
-            second = row + ((place >> kWide) + 1 & 7);
+            const int row = static_cast<int>(pitch * 2654435761u >> 28);
+            const auto sine = [](float turn) {
+                const float x = turn >= 0.5f ? turn - 1.0f : turn;
+                return 8.0f * x * (1.0f - 2.0f * std::fabs(x));
+            };
+            const float phase = g.reader.phase;
+            alone[row] += level * level;
+            up[row] += level * sine(phase);
+            along[row] += level * sine(phase >= 0.75f ? phase - 0.75f : phase + 0.25f);
+            return;
         }
-        const float over = level * static_cast<float>(place & ((1 << kWide) - 1)) * (1.0f / (1 << kWide));
-        sums[first & (kPlaces - 1)] += level - over;
-        sums[second & (kPlaces - 1)] += over;
+        // Between two places it counts for both. In equal shares it would count for half, and the level would ripple over TIME.
+        const int first = (g.position >> kWide) + (g.position >> (kWide + kRound)) * 37;
+        const float over = static_cast<float>(g.position & ((1 << kWide) - 1)) * (1.0f / (1 << kWide)), under = 1.0f - over;
+        sums[first & (kPlaces - 1)] += level * under * (1.3f - 0.3f * under * under);
+        sums[(first + 1) & (kPlaces - 1)] += level * over * (1.3f - 0.3f * over * over);
     });
     F4 power = splat(0.0f);
     for (int i = 0; i < kPlaces; i += 4)
         power = power + load(sums + i) * load(sums + i);
     alignas(16) float four[4];
     store(four, power);
-    const float together = std::sqrt(four[0] + four[1] + four[2] + four[3]) * (cloud ? cloudGain_ / kLoudestCloud : 1.0f / kLoudest);
-    together_ += (together - together_) * (together > together_ ? 0.025f : 0.0025f); // 30 ms, 0.3 s
+    float all = four[0] + four[1] + four[2] + four[3];
+    if (waves)
+        for (int i = 0; i < kPitches; ++i)
+            all += std::max(alone[i], up[i] * up[i] + along[i] * along[i]);
+    const float together = std::sqrt(all) * (cloud ? cloudGain_ / kLoudestCloud : 1.0f / kLoudest);
+    // Quick enough to go with short grains: a cloud that starts must not burst, and one that falls out of step leaves no hole.
+    together_ += (together - together_) * (together > together_ ? 0.3f : 0.1f); // 2 ms, 7 ms
     const float square = together_ * together_;
     evenGain_ = 1.0f / std::sqrt(std::sqrt(1.0f + square * square));
 }

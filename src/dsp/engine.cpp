@@ -175,6 +175,7 @@ void Engine::reset()
     random_.state = 0x21;
     duck_ = 0.0f;
     freezeLevel_ = frozen_ ? 1.0f : 0.0f;
+    ending_.reset();
     tailStored_ = tailBlend_ = joint_ = 0;
     opened_ = 0.0f; // in a moment: most sounds begin with the playback
     opens_ = 1.0f;

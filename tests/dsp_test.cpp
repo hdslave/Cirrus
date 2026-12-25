@@ -1615,8 +1615,155 @@ void testSoftEnds()
             e->noteOff(60);
             most = std::max(most, corner(playOn(*e, soft, at, gap - gap / 2).l));
         }
-        check(most < 0.02, f("grain: a fast roll leaves a corner of %.4f", most));
+        check(most < 0.005, f("grain: a fast roll leaves a corner of %.4f", most));
     }
+}
+
+// A cloud keeps its level when its grains start together, and when they fall in or out of step.
+void testCloudsKeepTheirLevel()
+{
+    const auto levels = [](Engine& e, long& at, double& least, double& most) { // of 25 ms in the first half second, against the level it settles at
+        const Stereo out = playOn(e, hissing, at, 4 * 44100);
+        const double settled = rms(out.l, 2 * 44100, out.l.size());
+        least = 1e9;
+        most = 0.0;
+        for (size_t i = 0; i < 22050; i += 551)
+        {
+            const double level = rms(out.l, i, i + 1102);
+            most = std::max(most, level);
+            if (i >= 1102)
+                least = std::min(least, level);
+        }
+        least = decibels(least / settled);
+        most = decibels(most / settled);
+    };
+    static const char* const kEvent[] = {"FREEZE", "PITCH +12", "from LOOP", "more DENSITY"};
+    for (float size : {0.2f, 0.6f})
+        for (float density : {0.03f, 1.0f})
+            for (int event = 0; event < 4; ++event)
+            {
+                Controls c;
+                c.mode = event == 2 ? kLoop : kSwarm;
+                c.mix = 1.0f;
+                c.reverb = 0.0f;
+                c.time = 0.2f;
+                c.size = size;
+                c.shape = 0.5f;
+                c.density = event == 3 ? 0.5f : density;
+                c.length = kSeconds2;
+                Rig e(c);
+                long at = 0;
+                playOn(*e, hissing, at, 3 * 44100);
+                e->controls.freeze = event == 0;
+                e->controls.pitch = event == 1 ? 12.0f : 0.0f;
+                e->controls.mode = kSwarm;
+                e->controls.density = density;
+                double least, most;
+                levels(*e, at, least, most);
+                const std::string what = f("swarm, size %.1f, density %.2f, ", size, density) + kEvent[event];
+                if (event < 2) // the rest begins with nothing
+                    check(least > -6.0, what + f(": a hole of %.1f dB", least));
+                check(most < 7.0 && (event < 2 || most < 4.0), what + f(": a burst of %.1f dB", most));
+            }
+
+    // Grains a round number of frames apart are not in step.
+    const auto rate = [](float density) {
+        Controls c;
+        c.mix = 1.0f;
+        c.reverb = 0.0f;
+        c.time = c.shape = 0.5f;
+        c.size = 0.97f;
+        c.density = density;
+        c.length = kSeconds8;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, hissing, at, 9 * 44100);
+        e->controls.freeze = true;
+        playOn(*e, hissing, at, 4 * 44100);
+        return decibels(rms(playOn(*e, hissing, at, 3 * 44100).l, 0, 3 * 44100));
+    };
+    const double round = rate(0.1627f), near = rate(0.16f);
+    check(std::fabs(round - near) < 1.5, f("grains 8192 frames apart: %.1f dB, others %.1f", round, near));
+
+    // Many grains of the built-in waves are as loud at one pitch as a hair beside it.
+    double power[2] = {};
+    for (int detuned = 0; detuned < 2; ++detuned)
+        for (int key : {40, 48, 55, 60})
+        {
+            Controls c;
+            c.source = kWavesOnly;
+            c.mix = 1.0f;
+            c.reverb = 0.0f;
+            c.size = 0.95f;
+            c.density = 1.0f;
+            c.shape = 0.5f;
+            c.time = 0.2f;
+            c.pitchRnd = detuned ? 0.08f : 0.0f;
+            Rig e(c);
+            e->route(kRouteInstrument);
+            e->reset();
+            e->noteOn(key, 0.8f);
+            long at = 0;
+            const auto nothing = [](long) { return 0.0f; };
+            playOn(*e, nothing, at, 3 * 44100);
+            const double level = rms(playOn(*e, nothing, at, 6 * 44100).l, 0, 6 * 44100);
+            power[detuned] += level * level;
+        }
+    const double apart = 0.5 * decibels(power[1] / power[0]);
+    check(std::fabs(apart) < 2.0, f("waves a hair apart are %.1f dB louder", apart));
+}
+
+// SPECTRAL with SHAPE turned down: what SEED throws up does not swallow the sound that follows.
+void testGlitchLeavesTheSound()
+{
+    for (float shape : {0.0f, 0.2f})
+    {
+        Controls c;
+        c.mode = kSpectral;
+        c.mix = 1.0f;
+        c.reverb = 0.0f;
+        c.shape = shape;
+        c.trigger = kHand;
+        Rig e(c);
+        long at = 0;
+        playOn(*e, hissing, at, 3 * 44100);
+        const double before = rms(playOn(*e, hissing, at, 44100).l, 0, 44100);
+        double least = 1e9;
+        for (int i = 0; i < 12; ++i)
+        {
+            e->seed(true);
+            playOn(*e, hissing, at, 64);
+            e->seed(false);
+            playOn(*e, hissing, at, 8820);
+            const Stereo out = playOn(*e, hissing, at, 44100 + 777 * i);
+            for (size_t k = 0; k + 4410 <= out.l.size(); k += 2205)
+                least = std::min<double>(least, rms(out.l, k, k + 4410));
+        }
+        check(decibels(least / before) > -8.0, f("shape %.1f: after SEED the sound falls by %.1f dB", shape, decibels(least / before)));
+    }
+}
+
+// A reset right after a choke, as a host does at a stop: the sound that was cut off does not end in the next one.
+void testResetAfterChoke()
+{
+    const auto nothing = [](long) { return 0.0f; };
+    for (int mode = 0; mode < kModes; ++mode)
+        for (int gap : {0, 16, 40})
+        {
+            Controls c;
+            c.mode = mode;
+            c.mix = 1.0f;
+            c.density = 0.8f;
+            Rig used(c), fresh(c);
+            long at = 0;
+            playOn(*used, lowTone, at, 2 * 44100 + 21);
+            used->silence();
+            if (gap > 0)
+                playOn(*used, nothing, at, gap);
+            used->reset();
+            const Stereo a = playOn(*used, nothing, at, 1024), b = playOn(*fresh, nothing, at, 1024);
+            check(a.l == b.l && a.r == b.r, std::string(kModeNames[mode]) + f(": a reset %.0f frames after a choke still sounds", gap));
+        }
 }
 
 // A sound that gets loud is turned down without a corner in its wave, which would tick.
@@ -2219,7 +2366,7 @@ int main(int argc, char** argv)
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
         testRest, testNotesOnlyPlay, testEvenGrains, testGrainsKeepLevel, testMovedSpectrum, testSpectrumNeverMute, testQuickMoves,
-        testChokeEnds, testSoftEnds, testSoftCeiling, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
+        testChokeEnds, testCloudsKeepTheirLevel, testGlitchLeavesTheSound, testResetAfterChoke, testSoftEnds, testSoftCeiling, testVelocity, testEvenLevel, testLoud, testJumps, testFirstEcho, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())
