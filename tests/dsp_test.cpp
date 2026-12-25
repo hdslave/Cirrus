@@ -925,6 +925,65 @@ void testMovedSpectrum()
         }
 }
 
+// After STOP pressed twice, what FREEZE holds comes back with SEED, and it all happens at the same frames however the host
+// cuts its blocks.
+void testStop()
+{
+    const Stereo in = music(3.0);
+    for (int mode = 0; mode < kModes; ++mode)
+    {
+        std::vector<float> out[2];
+        double held = 0.0, soon = 0.0, seeded = 0.0;
+        for (int way = 0; way < 2; ++way)
+        {
+            Controls c;
+            c.mode = mode;
+            c.mix = 1.0f;
+            c.reverb = 0.5f;
+            c.feedback = 0.6f;
+            Rig e(c);
+            size_t at = 0, turn = 0;
+            const std::vector<int> sizes = way ? std::vector<int>{7, 32, 1, 64, 13} : std::vector<int>{64};
+            auto until = [&](size_t end) { // the loudest on the way
+                double peak = 0.0;
+                while (at < end)
+                {
+                    const int n = static_cast<int>(std::min<size_t>(static_cast<size_t>(sizes[turn++ % sizes.size()]), end - at));
+                    float x[2][64] = {}, l[64], r[64];
+                    for (size_t k = 0; k < static_cast<size_t>(n) && at + k < 88200; ++k)
+                    {
+                        x[0][k] = in.l[at + k];
+                        x[1][k] = in.r[at + k];
+                    }
+                    e->process(x[0], x[1], l, r, n);
+                    out[way].insert(out[way].end(), l, l + n);
+                    out[way].insert(out[way].end(), r, r + n);
+                    for (int k = 0; k < n; ++k)
+                        peak = std::max({peak, std::fabs(static_cast<double>(l[k])), std::fabs(static_cast<double>(r[k]))});
+                    at += static_cast<size_t>(n);
+                }
+                return peak;
+            };
+            until(88200);
+            e->controls.freeze = true;
+            held = until(110003);
+            e->silence();
+            until(110003 + 160);
+            soon = until(140001);
+            e->seed(true);
+            seeded = until(200000);
+        }
+        check(held > 0.002 && soon < 1e-12 && seeded > 0.002,
+              std::string("STOP and SEED in ") + kModeNames[mode] + f(": %.4f, %.2g, %.4f", held, soon, seeded));
+        // Left and right take turns by block, so only the sums can be compared.
+        double sum[2] = {};
+        for (int way = 0; way < 2; ++way)
+            for (float v : out[way])
+                sum[way] += static_cast<double>(v) * v;
+        check(sum[0] > 0.0 && std::fabs(sum[0] - sum[1]) <= 1e-9 * sum[0], std::string("STOP at the same frame in ") + kModeNames[mode] + f(": %.9f and %.9f", sum[0], sum[1]));
+    }
+}
+
 // In SPECTRAL a held note only transposes. SEED and ticks bend the spectrum.
 void testNotesOnlyPlay()
 {
@@ -1384,7 +1443,7 @@ int main(int argc, char** argv)
         testWords, testTape, testPacking, testSpectralRoundTrip, testReverb, testDry,
         testInPlace, testModesSound, testDelayTime, testFreeze, testRecordings, testRecordingsSurvive,
         testBrokenInput, testByHand, testFrozenFromTheStart, testPadding, testLongClock, testHeldWaves, testWaves,
-        testRest, testNotesOnlyPlay, testMovedSpectrum, testJumps, [] { testStorm(77); }, testShapes, testSky,
+        testRest, testStop, testNotesOnlyPlay, testMovedSpectrum, testJumps, [] { testStorm(77); }, testShapes, testSky,
     };
     for (const auto test : tests)
         if (mine())

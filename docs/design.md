@@ -33,8 +33,19 @@ What belongs to this sound, so that nobody mends it by accident:
 - FREEZE, and other changes of a setting while sound plays, may click or thump.
 - In GRAIN, long grains can fall silent a moment after FREEZE.
 - SPECTRAL is out of tune at some settings of PITCH.
-- A choke ends the notes, and what is on the tape may sound once more on its way out. While FREEZE is on it sounds on.
-  `sp16plugins-check` counts that as one fault, under 4.4 (the first version had it as well). All else passes.
+
+The one thing that was changed since, on the owner's word of the same day, is how everything ends: see "STOP" below. Nothing
+that plays is touched by it.
+
+## STOP
+
+- The first STOP releases the notes, and echoes and reverb ring out. The second one is a choke (`NOTE_CHOKE` or CC 120), and
+  silences everything at once: notes, tape, echoes and reverb. What was heard last fades within three milliseconds.
+- FREEZE keeps its recording, but is not heard until a note, SEED or the start of the song. FREEZE let go before that drops
+  the recording, so it does not come back by surprise.
+- While the song plays, a choke (a choke group, or BYPASS) ends the notes, and what FREEZE holds sounds on. No note would
+  come to bring it back.
+- An effect has to be told as well. A host that sends its effects no choke leaves them to ring out, or FREEZE to go on.
 
 ## Modes
 

@@ -214,6 +214,7 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
             playing = (t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
         }
     }
+    engine_.song({beat, perFrame, playing}); // the first events are already part of it
     slices(
         p,
         [&](uint32_t from, uint32_t to) {

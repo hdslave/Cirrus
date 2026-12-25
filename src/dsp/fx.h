@@ -101,6 +101,7 @@ class Diffuser
 public:
     static size_t floatsNeeded(float sampleRate);
     void init(float sampleRate, float* memory);
+    void clear() { amount_.now = 0.0f; } // it empties itself before it is heard again
     void process(float* l, float* r, float amount);
 
 private:
@@ -148,6 +149,7 @@ class TapeMachine
 {
 public:
     void init(float sampleRate);
+    void clear(); // what is on its way through; the motor runs on
     void process(float* l, float* r, float amount, Random& random);
 
 private:
@@ -158,6 +160,25 @@ private:
     float driftSpeed_ = 0.125f, hertz_ = 1.0f / 44100.0f, scale_ = 1.0f, tone_ = 0.6f;
     Ramp delay_, mix_;
     float lp_[2] = {};
+};
+
+// The end of a sound that is cut off: what was heard last, backwards, while it fades. That keeps its pitch. A held level
+// would thump under a bright sound, and a cut would click.
+class Ending
+{
+public:
+    static constexpr int kFrames = 4 * kBlock; // 3 ms
+    void reset() { *this = Ending(); }
+    void keep(const float* l, const float* r); // every block that was heard
+    // The sound ends after n frames of this block, which is not kept yet.
+    void begin(const float* l, const float* r, int n);
+    bool sounds() const { return done_ < kFrames; }
+    void add(float* l, float* r, int frames); // the next frames of it
+
+private:
+    alignas(16) float past_[2][kFrames] = {}, back_[2][kFrames + kPad] = {};
+    float bend_[2] = {}, bendStep_ = 1.0f;
+    int block_ = 0, done_ = kFrames;
 };
 
 } // namespace cirrus

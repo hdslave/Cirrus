@@ -172,6 +172,8 @@ void Engine::reset()
     at_ = 0;
     random_.state = 0x21;
     duck_ = 0.0f;
+    hushed_ = false;
+    ending_.reset();
     freezeLevel_ = frozen_ ? 1.0f : 0.0f;
     tailStored_ = tailBlend_ = 0;
     crossing_ = -kCrossing;
@@ -212,6 +214,7 @@ void Engine::noteOn(int key, float velocity)
     lastVelocity_ = velocity;
     noteSeen_ = true;
     seedStart_ = true;
+    hushed_ = false;
     tapeNotes_ = tapeNotes_ || frozen_;
 }
 
@@ -233,32 +236,68 @@ void Engine::noteOff(int key)
 
 void Engine::notesOff() { noteCount_ = 0; }
 
-void Engine::silence()
+// What lies between the tape and the output: nothing goes around once more, and no filter rings on.
+void Engine::stopPlayers()
 {
-    notesOff();
-    seedHeld_ = false;
     grains_.reset();
     delay_.reset();
     looper_.reset();
     stretcher_.reset();
-    reverb_.clear();
+    shifter_.clear();
+    diffuser_.clear();
     std::memset(back_, 0, sizeof back_);
-    // What is already in the output block fades within it.
+    darkL_ = darkR_ = 0.0f;
     for (int c = 0; c < 2; ++c)
-        for (int k = 0; k < kBlock; ++k)
-            out_[c][k] *= std::max(1.0f - static_cast<float>(std::max(k - at_, 0)) * (1.0f / 16.0f), 0.0f);
-    duck_ = 0.0f;
-    if (! frozen_)
     {
-        generation_.fetch_add(1, std::memory_order_acq_rel);
-        tape_.forget();
-        generation_.fetch_add(1, std::memory_order_acq_rel);
+        dcBlock_[c].reset();
+        feedbackFilter_[c].reset();
+        lowPass_[c].reset();
+        highPass_[c].reset();
     }
+}
+
+void Engine::silence()
+{
+    notesOff();
+    seedHeld_ = seedStart_ = glitchAsked_ = false;
+    voice_.reset();
+    stopPlayers();
+    machine_.clear();
+    reverb_.clear();
+    // What came in and was played in this block up to now belongs to what ends.
+    for (float* i : in_)
+        std::memset(i, 0, sizeof(float) * static_cast<size_t>(at_));
+    std::memset(hand_, 0, static_cast<size_t>(at_));
+    // What waits in the output block is dropped, and what was heard last fades.
+    ending_.begin(out_[0], out_[1], at_ + 1);
+    for (float* o : out_)
+        std::memset(o + at_ + 1, 0, sizeof(float) * static_cast<size_t>(kBlock + kPad - 1 - at_));
+    ending_.add(out_[0] + at_ + 1, out_[1] + at_ + 1, kBlock - 1 - at_);
+    duck_ = wet_.now = 0.0f;
+    pulse_ = 0;
+    if (frozen_)
+        hushed_ = ! song_.playing;
+    else
+        forget();
+}
+
+// The tape is empty, and so is SPECTRAL's memory.
+void Engine::forget()
+{
+    generation_.fetch_add(1, std::memory_order_acq_rel);
+    tape_.forget();
+    if (mode_ == kSpectral)
+    {
+        spectral_.reset();
+        texturesFilled_ = 0;
+    }
+    generation_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void Engine::seed(bool held)
 {
     seedStart_ = seedStart_ || (held && ! seedHeld_);
+    hushed_ = hushed_ && ! held;
     tapeNotes_ = tapeNotes_ || (held && frozen_);
     glitchAsked_ = glitchAsked_ || held;
     seedHeld_ = held;
@@ -299,7 +338,10 @@ void Engine::clockSeeds(int from, int to)
 {
     const int n = to - from;
     if (song_.playing && ! wasPlaying_)
+    {
         lastTick_ = -1;
+        hushed_ = false;
+    }
     if (! song_.playing && wasPlaying_)
         freeBeat_ = song_.beat;
     wasPlaying_ = song_.playing;
@@ -488,7 +530,7 @@ void Engine::change()
     }
     else if (! (arrives || relayout || remode))
     {
-        duck_ = std::min(duck_ + 1.0f / kDuckBlocks, 1.0f);
+        duck_ = hushed_ ? 0.0f : std::min(duck_ + 1.0f / kDuckBlocks, 1.0f);
         return;
     }
     duck_ = std::max(duck_ - 1.0f / kDuckBlocks, 0.0f);
@@ -519,6 +561,7 @@ void Engine::change()
             tapeNotes_ = true;
             voice_.reset();
             frozen_ = true;
+            hushed_ = false;
             freezeLevel_ = 1.0f;
             holdFreeze_ = true;
             holdBlocks_ = 0;
@@ -595,6 +638,13 @@ void Engine::freeze()
         frozen_ = false;
         grains_.release();
         tailBlend_ = tailStored_;
+        if (hushed_) // what was silenced does not come back
+        {
+            stopPlayers();
+            tailBlend_ = 0;
+            forget();
+        }
+        hushed_ = false;
     }
     freezeLevel_ += ((frozen_ ? 1.0f : 0.0f) - freezeLevel_) * 0.5f * blockSeconds_; // two seconds
 }
@@ -1044,6 +1094,7 @@ void Engine::block()
     const Ramp::Line w = wet_.to(wetTarget);
     float* const ol = out_[0];
     float* const orr = out_[1];
+    ending_.keep(ol, orr);
     {
         F4 g = ramp4(w.at(1), w.step);
         const F4 dg = splat(4.0f * w.step);
@@ -1112,6 +1163,8 @@ void Engine::block()
         }
         pulseGap_ = std::min(pulseGap_, 1 << 24);
     }
+    if (ending_.sounds())
+        ending_.add(ol, orr, kBlock);
 
     const float outputPeak = peakOfBlock(ol, orr);
     quietOut_ = outputPeak > 1e-5f || anyHand ? 0 : std::min(quietOut_ + 1, 1 << 24);

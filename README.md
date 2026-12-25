@@ -101,6 +101,8 @@ the pitch of the recording.
 - In Delay on **Hand** and in Loop on Free or Hand, a note also counts as a tap: the time between two notes sets the echo
   or the loop.
 - FREEZE in Grain holds the waves that are sounding. The next notes play from the frozen recording.
+- STOP lets the notes ring out. STOP a second time silences everything at once, FREEZE as well. The next note, SEED or PLAY
+  brings back what is frozen.
 - With **Trigger** on Hand, only notes and SEED start grains.
 
 ## Saved with the project

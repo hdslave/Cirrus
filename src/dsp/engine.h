@@ -117,7 +117,9 @@ public:
     void noteOn(int key, float velocity);
     void noteOff(int key);
     void notesOff();
-    void silence(); // everything stops within a few milliseconds
+    // Everything stops within three milliseconds. With FREEZE on and the song stopped, what is held stays silent until a
+    // note, SEED or the song starts, and is dropped when FREEZE is let go.
+    void silence();
     void seed(bool held);
     void learnGain() { gain_.learn(); }
     // [audio, or while it stands still] Before reset(): what kind of track this is.
@@ -192,6 +194,8 @@ private:
     void afterFirst(int mode, float feedback);
     void show(int part, bool on);
     void clockSeeds(int from, int to);
+    void stopPlayers();
+    void forget();
     int notesNow(float* semitones, float* levels) const;
 
     // Sound
@@ -209,6 +213,7 @@ private:
     Diffuser diffuser_;
     PitchShifter shifter_;
     TapeMachine machine_;
+    Ending ending_;
     Reverb reverb_;
     Limiter feedbackLimiter_, wetLimiter_;
     Svf dcBlock_[2], feedbackFilter_[2], lowPass_[2], highPass_[2];
@@ -250,6 +255,7 @@ private:
     int mode_ = kGrain;
     Layout layout_;
     float duck_ = 0.0f;        // 0 .. 1, the wet sound's level around changes
+    bool hushed_ = false;      // what FREEZE holds was silenced
     float crossing_ = -1.5f;   // GRAIN: seconds into the delay part (above 0) or away from it
     bool wasDelay_ = false, wavesOn_ = false;
     bool frozen_ = false;

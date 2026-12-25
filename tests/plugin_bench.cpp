@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // The whole plug-in under tools/cost.sh, which counts the instructions between bench_begin and bench_end: each preset for
-// 64 frames, the first block after a rest, a memory that is recalled while it plays, and the panel.
+// 64 frames, the first block after a rest, STOP pressed twice, a memory that is recalled while it plays, and the panel.
 //   plugin-bench          names the scenes
 //   plugin-bench SCENE    runs one
 #include "canvas.h"
@@ -25,7 +25,7 @@ const char* const kPresetScenes[] = {
     "first-light", "slow-weather", "octave-dust", "backwards",  "clicks",      "eighth-notes", "sixteenth-rain", "hold-seed", "warm-cassette", "plain-echo",
     "dotted",      "rising-echo",  "many-taps",   "comb",       "beat-slicer", "swarm",        "thick-air",      "low-swarm", "stretch",       "fifth-above",
     "crawl",       "loop",         "dark-loop",   "glass",      "melted",      "robots",       "tremor",         "wave-cloud"};
-const char* const kOther[] = {"wave-chord", "wave-plucks", "wave-notes-spectral", "wake", "recall", "asleep", "asleep-turned", "storm-grain",
+const char* const kOther[] = {"wave-chord", "wave-plucks", "wave-notes-spectral", "wake", "stop", "recall", "asleep", "asleep-turned", "storm-grain",
                               "storm-delay", "storm-swarm", "storm-stretch", "storm-loop", "storm-spectral", "grain-rate", "paint-full", "paint-moving", "paint-spectral", "paint-swarm",
                               "paint-stretch"};
 
@@ -172,6 +172,37 @@ int main(int argc, char** argv)
                 block(i == 0);
             for (int i = 0; i < 6200; ++i)
                 block(false, true);
+        }
+    }
+    else if (scene == "stop")
+    {
+        // The block in which everything is silenced, the two after it, and the first of the next note, in every mode
+        const auto key = [](uint16_t type) {
+            Event e{};
+            e.note = {{sizeof(clap_event_note_t), 0, CLAP_CORE_EVENT_SPACE_ID, type, 0}, -1, 0, 0, 60, 0.8};
+            events.push_back(e);
+        };
+        set(pMix, 1.0);
+        set(pReverb, 0.8);
+        set(pFeedback, 0.8);
+        set(pPitch, 7.0);
+        set(pDensity, 0.9);
+        set(pCharacter, kWornTape);
+        for (int n = 0; n < 12; ++n)
+        {
+            set(pMode, n % 6);
+            set(pFreeze, 0);
+            for (int i = 0; i < 300; ++i)
+            {
+                if (i == 0)
+                    key(CLAP_EVENT_NOTE_ON);
+                if (i == 250 && n >= 6)
+                    set(pFreeze, 1);
+                block(i == 0);
+            }
+            key(CLAP_EVENT_NOTE_CHOKE);
+            for (int i = 0; i < 40; ++i)
+                block(i < 3);
         }
     }
     else if (scene == "asleep" || scene == "asleep-turned")

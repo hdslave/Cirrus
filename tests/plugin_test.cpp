@@ -1120,41 +1120,136 @@ void testSilentHost()
     check(xa.l == ya.l && xa.r == ya.r, "a host that does not say gets the same effect");
 }
 
-// A choke stops what a note plays within some milliseconds, whether it names the note or all of them. Only the reverb may
-// ring on, so it is off here.
+// STOP pressed twice. The first one lets the notes go, the second one chokes them, and then nothing sounds any more: not the
+// note, not what is on the tape, not the reverb, and not what FREEZE holds. The way down takes three milliseconds and one
+// block, without a click.
+void testStops()
+{
+    constexpr int kSoon = 160;       // frames
+    constexpr double kDust = 1e-12; // of the spectra, -240 dB
+    uint32_t dice = 7;
+    auto roll = [&](int n) {
+        dice = dice * 1664525u + 1013904223u;
+        return static_cast<int>((dice >> 8) % static_cast<uint32_t>(n));
+    };
+    for (int turn = 0; turn < 2; ++turn)
+        for (int mode = 0; mode < 6; ++mode)
+            for (int frozen = 0; frozen < 2; ++frozen)
+                for (int way = 0; way < 3; ++way) // the waves by notes, a live input, an effect
+                    for (int trigger = 0; trigger < 3; ++trigger)
+                        {
+                            const int character = roll(4), at = roll(3) == 0 ? 0 : roll(64), between = roll(20) * 64, feedback = roll(3);
+                            const bool blocks = roll(2) != 0, wet = roll(2) != 0, byId = roll(2) != 0, pitched = roll(2) != 0;
+                            const int kWhile = mode == 4 ? 44100 * 5 : 44100 * 2; // the longest loops need it to come round
+                            const int later = mode == 3 || mode == 4 ? 44100 * 10 : kWhile; // the silence in between has to go by first
+                            if (! mine())
+                                continue;
+                            const std::string name = "mode " + std::to_string(mode) + (frozen ? " with FREEZE" : "")
+                                                     + (way == 0 ? ", waves" : way == 1 ? ", live input" : ", effect") + ", trigger "
+                                                     + std::to_string(trigger) + (wet ? ", reverb" : "") + (byId ? ", by id" : "")
+                                                     + ", character " + std::to_string(character) + ", feedback " + std::to_string(feedback) + (pitched ? ", pitched" : "");
+                            const Source source = way == 0 ? Source() : Source(music);
+                            const std::vector<int> sizes = blocks ? std::vector<int>{64} : std::vector<int>{17, 64, 1, 40};
+                            Plugin p(way == 2 ? SIXTEEN_INPUT_TRACK : SIXTEEN_INPUT_EXTERNAL);
+                            p.set("Mode", mode);
+                            p.set("Mix", 1.0);
+                            p.set("Density", 0.8);
+                            p.set("Size", 0.6);
+                            p.set("Reverb", wet ? 0.8 : 0.0);
+                            p.set("Feedback", 0.5 * feedback);
+                            p.set("Trigger", trigger);
+                            p.set("Character", character);
+                            p.set("Pitch", pitched ? 7.0 : 0.0);
+                            p.activate();
+                            const double loudest = p.run(kWhile, source, {note(0, CLAP_EVENT_NOTE_ON, 60, 5)}, sizes).peak();
+                            if (frozen)
+                                p.set("Freeze", 1.0);
+                            const Audio before = p.run(24000, source, {}, sizes);
+                            p.playing = false;
+                            if (! byId)
+                                p.run(between, {}, {note(0, CLAP_EVENT_NOTE_OFF, -1, -1, 0.0, -1)}, sizes);
+                            const Audio a = p.run(turn == 0 ? 44100 : 44100 * 6, {}, {byId ? note(at, CLAP_EVENT_NOTE_CHOKE, 60, 5) : note(at, CLAP_EVENT_NOTE_CHOKE, -1, -1, 0.0, -1)}, sizes);
+                            check(loudest > 0.002, "it sounds before STOP, " + name + ": " + std::to_string(loudest));
+                            // No step on the way down that is higher than those of the sound itself.
+                            auto steps = [](const std::vector<float>& x, size_t from, size_t to) {
+                                float m = 0.0f;
+                                for (size_t i = from + 1; i < to; ++i)
+                                    m = std::max(m, std::fabs(x[i] - x[i - 1]));
+                                return m;
+                            };
+                            const auto cut = static_cast<size_t>(at);
+                            if (byId)
+                                check(steps(a.l, 0, cut + kSoon) <= 2.0f * steps(before.l, 0, before.l.size()) + 0.002f
+                                          && std::fabs(a.l[0] - before.l.back()) <= 2.0f * steps(before.l, 0, before.l.size()) + 0.002f,
+                                      "without a click, " + name + ": " + std::to_string(steps(a.l, 0, cut + kSoon)) + " after " + std::to_string(steps(before.l, 0, before.l.size())));
+                            check(a.peak(static_cast<size_t>(at + kSoon)) < kDust, "STOP twice silences " + name + ": " + std::to_string(before.peak()) + " before, "
+                                                                                      + std::to_string(a.peak(static_cast<size_t>(at + kSoon))) + " after 4 ms");
+                            // What comes after that is as it was before: a note, the song or SEED bring the sound back.
+                            if (frozen && roll(2) == 0)
+                            {
+                                p.set("Freeze", 0.0);
+                                check(p.run(44100, {}, {}, sizes).peak() < kDust, "and it stays silent when FREEZE is let go, " + name);
+                                check(p.run(kWhile, source, {note(0, CLAP_EVENT_NOTE_ON, 64, 6)}, sizes).peak() > 0.002, "and then plays, " + name);
+                            }
+                            else if (frozen && way > 0 && trigger == 0)
+                            {
+                                p.playing = true;
+                                check(p.run(kWhile, {}, {}, sizes).peak() > 0.002, "the song brings back what is frozen, " + name);
+                            }
+                            else
+                            {
+                                p.playing = roll(2) != 0;
+                                check(p.run(later, frozen ? Source() : source, {note(5, CLAP_EVENT_NOTE_ON, 64, 6)}, sizes).peak() > 0.002, "the next note plays, " + name);
+                            }
+                        }
+}
+
+// A note that is choked before its first block is whole is never heard, and one that starts with the choke plays.
+void testShortest()
+{
+    for (int mode = 0; mode < 6; ++mode)
+        for (int after = 0; after < 2; ++after)
+        {
+            if (! mine())
+                continue;
+            Plugin p(SIXTEEN_INPUT_EXTERNAL);
+            p.playing = false;
+            p.set("Mode", mode);
+            p.set("Mix", 1.0);
+            p.activate();
+            std::vector<Timed> events = {note(67, CLAP_EVENT_NOTE_ON, 60, 5), note(73, CLAP_EVENT_NOTE_CHOKE, -1, -1, 0.0, -1)};
+            if (after)
+                events.push_back(note(73, CLAP_EVENT_NOTE_ON, 64, 6));
+            const double peak = p.run(44100 * 5, {}, events).peak();
+            check(after ? peak > 0.002 : peak < 1e-12, "a note of six frames, mode " + std::to_string(mode) + (after ? ", and one after it: " : ": ") + std::to_string(peak));
+        }
+}
+
+// While the song plays, a choke ends the notes. What FREEZE holds is no note and sounds on: a pad of the same choke group,
+// or BYPASS, must not end it for good.
 void testChokes()
 {
     for (int mode = 0; mode < 6; ++mode)
         for (int frozen = 0; frozen < 2; ++frozen)
-            for (int kind = 0; kind < 3; ++kind)
-            {
-                if (! mine())
-                    continue;
-                const bool byId = kind > 0, live = kind == 2; // live: it plays the input, not the waves
-                const std::string name = std::to_string(mode) + (frozen ? " with FREEZE" : "") + (live ? " of a live input" : byId ? " by id" : "");
-                Plugin p(SIXTEEN_INPUT_EXTERNAL);
-                p.set("Mode", mode);
-                p.set("Reverb", 0.0);
-                p.set("Mix", 1.0);
-                p.set("Density", 0.8);
-                p.set("Size", 0.6);
-                p.set("Feedback", 0.5);
-                p.activate();
-                double before = p.run(30000, live ? Source(music) : Source(), {note(0, CLAP_EVENT_NOTE_ON, 60, 5)}).peak(26000);
-                if (frozen)
-                {
-                    p.set("Freeze", 1.0);
-                    before = p.run(20000, {}, {}).peak(16000);
-                }
-                // A choke ends the note. What is on the tape may sound once more on its way out, and FREEZE holds it for ever.
-                const Audio a = byId ? p.run(44100 * 10, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, 60, 5)})
-                                     : p.run(44100 * 10, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, -1, -1, 0.0, -1)});
-                const double after = a.peak(44100 * 9);
-                check(before > (mode == 0 && frozen ? 0.003 : 0.01) && (frozen || after < before * 0.01),
-                      "a choke ends mode " + name + ": " + std::to_string(before) + " before, " + std::to_string(after) + " after 9 s");
-                const Audio again = p.run(live ? 100000 : 30000, live ? Source(music) : Source(), {note(0, CLAP_EVENT_NOTE_ON, 64, 6)});
-                check(again.peak() > (mode == 0 && frozen ? 0.003 : 0.01), "and the next note plays in mode " + name);
-            }
+        {
+            if (! mine())
+                continue;
+            const std::string name = std::to_string(mode) + (frozen ? " with FREEZE" : "");
+            Plugin p(SIXTEEN_INPUT_EXTERNAL);
+            p.set("Mode", mode);
+            p.set("Reverb", 0.5);
+            p.set("Mix", 1.0);
+            p.set("Density", 0.8);
+            p.set("Size", 0.6);
+            p.set("Feedback", 0.5);
+            p.activate();
+            p.run(30000, music, {note(0, CLAP_EVENT_NOTE_ON, 60, 5)});
+            if (frozen)
+                p.set("Freeze", 1.0);
+            p.run(20000, music, {});
+            const Audio a = p.run(44100 * 3, {}, {note(0, CLAP_EVENT_NOTE_CHOKE, 60, 5)});
+            check(frozen ? a.peak(44100 * 2) > 0.002 : a.peak(160) < 1e-12, "a choke while the song plays, mode " + name + ": " + std::to_string(a.peak(160)));
+        }
 }
 
 void testNotes()
@@ -1729,6 +1824,8 @@ int main(int argc, char** argv)
                 test();
         // These take turns inside.
         testKeys();
+        testStops();
+        testShortest();
         testChokes();
         testState();
         testPresetsAndSplits(list);
