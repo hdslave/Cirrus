@@ -13,7 +13,7 @@ sysroot=${SP16_SYSROOT:-/opt/sp16/sysroot}
 bin=/opt/sp16/toolchain/bin/arm-linux-gnueabi-
 run="qemu-arm -cpu cortex-a9 -L $sysroot"
 cmake -S . -B "$build" -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake > "$build.log" 2>&1 || { tail -20 "$build.log"; exit 1; }
-cmake --build "$build" -j 4 >> "$build.log" 2>&1 || { grep -E "error|warning" "$build.log" | head -20; exit 1; }
+cmake --build "$build" -j "${JOBS:-4}" >> "$build.log" 2>&1 || { tail -30 "$build.log"; exit 1; }
 grep -E "warning:" "$build.log" || true
 clap=$build/Cirrus.clap
 echo "size $(wc -c < "$clap")  sha256 $(sha256sum < "$clap" | cut -c1-64)"

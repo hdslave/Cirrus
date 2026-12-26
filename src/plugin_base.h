@@ -173,6 +173,9 @@ class PluginBase
 
     const PluginDef& def_;
     std::atomic<double> values_[kMaxParams];
+    // Main-thread changes only. Host events update the engine directly at their event frame.
+    std::atomic<uint32_t> edits_{0};
+    uint32_t synced_ = 0;
     double applied_[kMaxParams]; // what the audio side has seen; [audio] (or [main] while not active)
     std::atomic<bool> redrawAsked_{false};
     clap_plugin_t plugin_;

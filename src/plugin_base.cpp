@@ -56,6 +56,12 @@ void PluginBase::setFromHost(uint32_t index, double v)
 
 void PluginBase::syncParams()
 {
+    // Skip the 39 atomic double reads on blocks without a panel edit, preset or state load.
+    // Take the revision before scanning so a concurrent edit is picked up on the next block.
+    const uint32_t revision = edits_.load(std::memory_order_acquire);
+    if (revision == synced_)
+        return;
+    synced_ = revision;
     for (uint32_t i = 0; i < def_.paramCount; ++i)
     {
         const double v = values_[i].load(std::memory_order_relaxed);
@@ -86,6 +92,7 @@ void PluginBase::setAllFromMain(const double* values)
     loadGeneration_.fetch_add(1, std::memory_order_release);
     for (uint32_t i = 0; i < def_.paramCount; ++i)
         values_[i].store(clamp(i, values[i]), std::memory_order_relaxed);
+    edits_.fetch_add(1, std::memory_order_release);
     for (uint32_t i = 0; i < def_.paramCount; ++i)
         endScreenGesture(i);
     screenChanged();
@@ -128,6 +135,7 @@ void PluginBase::editFromScreen(uint32_t index, double v, Gesture gesture)
     if (ends)
         queue_[w++ % kQueueSize] = {0.0, index, CLAP_EVENT_PARAM_GESTURE_END, generation, revision};
     values_[index].store(v, std::memory_order_relaxed);
+    edits_.fetch_add(1, std::memory_order_release);
     queueWrite_.store(w, std::memory_order_release);
 
     // A flush alone does not wake a sleeping processor to apply this value to the sound (SPEC 11.6).

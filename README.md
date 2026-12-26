@@ -145,11 +145,18 @@ fingerprints in `tests/sounds.inc`, because the sound of Cirrus is settled ([why
 
 ## Cost
 
-`tools/cost.sh plugin` counts the instructions of each block for every preset, for switching everything at once and for the
-panel, on an emulated Cortex-A9. The worst block counts, not the average.
+`tools/cost.sh plugin` counts instructions on an emulated Cortex-A9. Here are the highest counts in three
+continuous runs of 1,000 blocks at 64 frames per block with GCC 13.3. The two-block column gives the largest
+sum for two consecutive blocks.
 
-In version 0.1.0 the heaviest block of 64 frames took 85,000 instructions in the presets (Melted) and 100,000 with every
-setting changed at random in Swarm. How long that takes on an SP-16 is not measured yet.
+| Run | One block | Two blocks |
+|---|---:|---:|
+| Asleep | 1,768 | 3,536 |
+| Melted (heaviest factory preset) | 84,948 | 166,788 |
+| Swarm with random setting changes | 99,067 | 197,892 |
+
+For runs with gaps in the measurement, such as stopping and waking, `pair` counts the two measured calls
+on either side of a gap too. Time on an SP-16 still needs to be measured.
 
 [docs/design.md](docs/design.md) explains how it works and where it differs from the modules on purpose.
 

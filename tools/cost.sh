@@ -7,6 +7,7 @@
 # `engine` runs the sound engine alone (tests/engine_bench.cpp), `plugin` the whole plug-in with its presets and its panel
 # (tests/plugin_bench.cpp). OUT is where it builds (default build-cost). COUNT may name a tools/qemu-count.c that is built.
 set -eu
+ulimit -c 0
 cd "$(dirname "$0")/.."
 out=${OUT:-build-cost}
 profile=
@@ -29,9 +30,10 @@ objects=
 for f in $sources; do
     object=$out/$(basename "$f" .cpp).o
     objects="$objects $object"
+    rm -f "$object"
     $cxx $flags -fno-ipa-icf -c "$f" -o "$object" &
     n=$((n + 1))
-    [ $((n % 4)) -ne 0 ] || wait
+    [ $((n % ${JOBS:-4})) -ne 0 ] || wait
 done
 wait
 $cxx $flags $objects -no-pie -static-libstdc++ -static-libgcc -lpthread -o "$out/bench"
@@ -49,10 +51,15 @@ n=0
 for s do
     one "$s" &
     n=$((n + 1))
-    [ $((n % 3)) -ne 0 ] || wait
+    [ $((n % ${JOBS:-3})) -ne 0 ] || wait
 done
 wait
+bad=0
 for s do
     printf '%-18s %s\n' "$s" "$(tr '\n' ' ' < "$out/$s.txt")"
+    if grep -q '^failed$' "$out/$s.txt" || ! grep -Eq '^instructions average [1-9][0-9]* most [1-9][0-9]* calls [1-9][0-9]*' "$out/$s.txt"; then
+        bad=1
+    fi
     [ -z "$profile" ] || python3 tools/profile.py "$out/names" "$out/$s.profile" 2400
 done
+exit "$bad"
