@@ -1276,7 +1276,7 @@ void testTogether()
     };
     for (int mode = 0; mode < 6; ++mode)
         for (int order = 0; order < 2; ++order)
-            for (int what = 0; what < 15; ++what)
+            for (int what = 0; what < 19; ++what)
             {
                 if (! mine())
                     continue;
@@ -1383,6 +1383,79 @@ void testTogether()
                     check(p.load(kept), "load");
                     const double back = p.run(44100 * 4, {}).peak();
                     check(back > 0.002, "a recording that arrives is heard" + name + ": " + std::to_string(back));
+                }
+                else if (what == 15)
+                {
+                    // A note, or SEED, that STOP cuts off right away wakes nothing.
+                    start(p, mode, source, true);
+                    p.playing = false;
+                    p.run(order == 0 ? 640 : 44100, {}, {choke});
+                    const double left = p.run(44100 * 2, {}, {at(key, 3), at(choke, 9)}).peak(320);
+                    check(left < kDust, "a note cut off by STOP wakes nothing" + name + ": " + std::to_string(left));
+                }
+                else if (what == 18)
+                {
+                    // While the song plays and grains start by hand only
+                    if (mode != 0)
+                        continue;
+                    start(p, mode, source, true);
+                    p.set("Trigger", 2.0);
+                    p.set("Reverb", 0.0);
+                    p.set("Feedback", 0.0);
+                    p.run(44100 * 6, {});
+                    const double left = p.run(44100, {}, {at(key, 3), at(choke, order == 0 ? 3 : 9)}).peak(320);
+                    const double next = p.run(44100, {}, {at(key, 3)}).peak();
+                    check(left < kDust && next > 0.002, "nor starts a grain" + name + ": " + std::to_string(left) + ", then " + std::to_string(next));
+                }
+                else if (what == 16)
+                {
+                    // A reset before the block that STOP came in is over
+                    for (int64_t n = 1; n < 40; n += 6)
+                    {
+                        Plugin q;
+                        start(q, mode, source, true);
+                        q.playing = order == 1;
+                        q.run(n, {}, {choke}, {static_cast<int>(n)});
+                        q.p->reset(q.p);
+                        const double left = q.run(44100 * 2, {}).peak(320);
+                        check((order == 1) == (left > 0.002), "a reset right after STOP" + name + ", " + std::to_string(n) + " frames: " + std::to_string(left));
+                    }
+                }
+                else if (what == 17)
+                {
+                    // The page of a silenced Cirrus stands still, and shows nothing that sounds.
+                    start(p, mode, source, true);
+                    p.screen->on_open(p.p, kW, kH);
+                    Picture picture;
+                    auto surface = picture.surface();
+                    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+                    uint32_t ms = 1000;
+                    auto pass = [&](int pictures, bool whole = false) {
+                        for (int i = 0; i < pictures; ++i)
+                        {
+                            p.run(735, {});
+                            surface.now_ms = ms += 17;
+                            p.screen->render(p.p, &surface, whole, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+                        }
+                    };
+                    pass(60);
+                    p.playing = false;
+                    p.run(order == 0 ? 64 : 44100, {}, {choke});
+                    if (order == 1) // opened while it rests
+                    {
+                        p.screen->on_close(p.p);
+                        p.run(44100, {});
+                        p.screen->on_open(p.p, kW, kH);
+                    }
+                    pass(360);
+                    p.host.forget();
+                    pass(60);
+                    check(p.host.redraws == 0, "the page of a silenced Cirrus stands still" + name + ": " + std::to_string(p.host.redraws));
+                    // Nothing on it depends on when STOP came.
+                    Picture first = picture;
+                    pass(1, true);
+                    int x = 0, y = 0;
+                    check(picture.same(first, &x, &y), "and is whole" + name + ", at " + std::to_string(x) + "," + std::to_string(y));
                 }
                 else if (what == 14)
                 {

@@ -970,6 +970,14 @@ void testStop()
             e->silence();
             until(110003 + 160);
             soon = until(140001);
+            // Its page, opened for the first time while it rests, wakes it until it shows how things are.
+            const bool rests = e->resting();
+            e->watched = true;
+            const bool wakes = ! e->resting();
+            until(150003);
+            check(rests && wakes && e->resting() && (e->view().flags.load() & 1) != 0 && e->view().recorded.load() > 0,
+                  std::string("the page of a silenced ") + kModeNames[mode] + (rests ? "" : ", no rest") + (wakes ? "" : ", no picture"));
+            e->watched = false;
             e->seed(true);
             seeded = until(200000);
         }

@@ -1105,6 +1105,8 @@ void Engine::block()
     const float level = duck_ * crossingLevel * (synth ? 1.0f : kWetGain[delaying ? static_cast<int>(kDelay) : mode_]);
     const float wetTarget = mix * (2.0f - mix) * level;
     const Levels v = mixLevels(mode_, mix, reverb, feedback, waves);
+    if (hushed_)
+        wet_.now = 0.0f; // also right after a reset
     const Ramp::Line w = wet_.to(wetTarget);
     ending_.next();
     float* const ol = ending_.now(0);
@@ -1206,8 +1208,9 @@ bool Engine::resting() const
 {
     if (quietOut_ == 0 || standbyState_.load(std::memory_order_relaxed) != kFreeBuffer)
         return false;
-    if (hushed_) // by then the picture knows as well, also when the page has just been opened
-        return quietIn_ > 4 * kShowParts && quietOut_ > 4 * kShowParts && showed_ == watched;
+    if (hushed_) // once the picture knows as well: its meters fall, and its page may just have been opened
+        return quietIn_ > 4 * kShowParts && quietOut_ > 4 * kShowParts && showed_ == watched
+               && view_.input.load(std::memory_order_relaxed) == 0 && view_.output.load(std::memory_order_relaxed) == 0;
     if (frozen_)
         return false;
     if (wavesOn_ && ! (wavesNeedNotes() && noteCount_ == 0))
