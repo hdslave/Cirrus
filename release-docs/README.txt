@@ -60,7 +60,7 @@ Good to know
   Each can add up to 2.8 MB to it.
 
 Status
-  Tested on a desktop computer and on an emulated SP-16 processor. Not
-  yet run on an SP-16.
+  Played on an SP-16 running DriftOS. Automated checks also ran on a
+  desktop computer and an emulated Cortex-A9.
 
 Licences are in LICENSES.txt.
