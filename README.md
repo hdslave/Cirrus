@@ -102,7 +102,8 @@ the pitch of the recording.
   or the loop.
 - FREEZE in Grain holds the waves that are sounding. The next notes play from the frozen recording.
 - STOP lets the notes ring out. STOP a second time silences everything at once, FREEZE as well. The next note, SEED or PLAY
-  brings back what is frozen.
+  brings back what is frozen. In a track's effect slot this takes a host that passes the second STOP on to effects. DriftOS
+  does not yet, so there Cirrus rings out, and FREEZE goes on until you let it go.
 - With **Trigger** on Hand, only notes and SEED start grains.
 
 ## Saved with the project
@@ -147,7 +148,7 @@ fingerprints in `tests/sounds.inc`, because the sound of Cirrus is settled ([why
 `tools/cost.sh plugin` counts the instructions of each block for every preset, for switching everything at once and for the
 panel, on an emulated Cortex-A9. The worst block counts, not the average.
 
-In version 0.1.0 the heaviest block of 64 frames took 85,000 instructions in the presets (Melted) and 99,000 with every
+In version 0.1.0 the heaviest block of 64 frames took 85,000 instructions in the presets (Melted) and 100,000 with every
 setting changed at random in Swarm. How long that takes on an SP-16 is not measured yet.
 
 [docs/design.md](docs/design.md) explains how it works and where it differs from the modules on purpose.

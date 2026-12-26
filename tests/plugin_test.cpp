@@ -1625,7 +1625,7 @@ void testTogether()
                     start(p, mode, music, order == 1);
                     p.playing = false;
                     const Audio a = p.run(44100 * 6, music, {choke});
-                    check(a.peak(2000) > 0.002 == (order == 0), "a live input that goes on" + name + ": " + std::to_string(a.peak(2000)));
+                    check((a.peak(2000) > 0.002) == (order == 0), "a live input that goes on" + name + ": " + std::to_string(a.peak(2000)));
                 }
                 else
                 {
