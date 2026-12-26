@@ -52,8 +52,8 @@ Playing it with notes
   waves. C4 (note 60) is the pitch of the recording.
   STOP lets the notes ring out. A second STOP silences everything at
   once, FREEZE as well. The next note, SEED or PLAY brings back what
-  is frozen. In a track's effect slot DriftOS does not pass the
-  second STOP on yet, so there Cirrus rings out.
+  is frozen. In an effect slot this takes a DriftOS newer than
+  0.0.7. Up to 0.0.7 Cirrus rings out there.
 
 Good to know
   A frozen recording and the four memories are saved with the project.

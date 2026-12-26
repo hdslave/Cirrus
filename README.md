@@ -102,8 +102,8 @@ the pitch of the recording.
   or the loop.
 - FREEZE in Grain holds the waves that are sounding. The next notes play from the frozen recording.
 - STOP lets the notes ring out. STOP a second time silences everything at once, FREEZE as well. The next note, SEED or PLAY
-  brings back what is frozen. In a track's effect slot this takes a host that passes the second STOP on to effects. DriftOS
-  does not yet, so there Cirrus rings out, and FREEZE goes on until you let it go.
+  brings back what is frozen. In an effect slot this takes a DriftOS newer than 0.0.7. Up to 0.0.7 Cirrus rings out there,
+  and FREEZE goes on until you let it go.
 - With **Trigger** on Hand, only notes and SEED start grains.
 
 ## Saved with the project

@@ -57,6 +57,7 @@ that plays is touched by it.
 - The output is written straight into a ring of five blocks, and the fade is that ring read backwards. So STOP costs nothing
   while Cirrus plays.
 - An effect has to be told as well. A host that sends its effects no choke leaves them to ring out, or FREEZE to go on.
+  DriftOS does so up to 0.0.7. Newer ones (main from `69a081035`) fade the slot out, reset the plug-in and then choke it.
 
 ## Modes
 
