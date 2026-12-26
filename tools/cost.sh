@@ -41,7 +41,11 @@ count=${COUNT:-$out/count.so}
 [ -n "${COUNT:-}" ] || cc -O2 -fPIC -shared -I"${QEMU_PLUGIN_INCLUDE:-.}" tools/qemu-count.c -o "$count"
 $nm -C "$out/bench" > "$out/names"
 marks=$($nm "$out/bench" | awk '$3=="bench_begin" {b=$1} $3=="bench_end" {e=$1} END {print "begin=" b ",end=" e}')
-[ "$#" -gt 0 ] || set -- $(qemu-arm -cpu cortex-a9 -L "$sysroot" "$out/bench")
+if [ "$#" -eq 0 ]; then
+    scenes=$(qemu-arm -cpu cortex-a9 -L "$sysroot" "$out/bench")
+    set -- $scenes
+    [ "$#" -gt 0 ] || { echo "benchmark returned no scenes" >&2; exit 1; }
+fi
 one() {
     more=
     [ -z "$profile" ] || more=",profile=$out/$1.profile"

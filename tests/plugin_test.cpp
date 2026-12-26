@@ -884,6 +884,22 @@ void testSleep()
     check(a.firstSleep >= 0 && a.peak() == 0.0, "an instrument track is silent without notes");
     a = q.run(44100 * 12, {}, {note(100, CLAP_EVENT_NOTE_ON, 60, 1), note(12000, CLAP_EVENT_NOTE_OFF, 60, 1)});
     check(a.peak(0, 100) == 0.0 && a.peak(100, 14000) > 0.05 && a.asleep, "a note plays the waves, then it sleeps");
+    // A dual-purpose plug-in can pass audio with transport stopped. Check note release separately
+    // on both instrument routes, with silent input and events away from block boundaries.
+    for (int route : {int(SIXTEEN_INPUT_NONE), int(SIXTEEN_INPUT_EXTERNAL)})
+        for (const char* key : {"default", "wave-cloud", "wave-plucks"})
+        {
+            Plugin instrument(route);
+            const std::string name = std::string(key) + " on route " + std::to_string(route);
+            if (std::strcmp(key, "default") != 0)
+                check(instrument.preset(key), "load " + name);
+            instrument.playing = false;
+            instrument.activate();
+            check(instrument.run(44100, {}).peak() == 0.0, "quiet before the note, " + name);
+            const Audio sound = instrument.run(44100 * 20, {}, {note(73, CLAP_EVENT_NOTE_ON, 60, 1), note(44047, CLAP_EVENT_NOTE_OFF, 60, 1)});
+            check(sound.finite() && sound.peak(0, 73) == 0.0 && sound.peak(73, 44047) > 0.001, "note with transport stopped, " + name);
+            check(sound.peak(44100 * 19) == 0.0 && sound.asleep, "release with transport stopped, " + name);
+        }
     // A track that is silent costs nothing, even while the song turns its knobs.
     Plugin t;
     t.activate();

@@ -8,7 +8,8 @@ It covers what two well-known Eurorack texture modules do, and is built on their
 ([credits](THIRD_PARTY.md)). The modules run at 24 to 48 kHz depending on their quality setting, and as low as 16 kHz.
 Cirrus runs at the SP-16's full 44.1 kHz in every mode and every character.
 
-**Status:** version 0.1.0 is tested on a Mac and on an emulated Cortex-A9. It has not run on an SP-16 yet.
+**Version 0.1.0** has been played on an SP-16 running DriftOS. The automated tests run on a Mac and an
+emulated Cortex-A9. The [instruction counts](#cost) are from emulation.
 
 ![Grain mode on the Play tab](docs/panel/mode-grain.png)
 
@@ -113,8 +114,10 @@ four seconds on the clean tape took 0.2 MB and 16 seconds on worn tape 0.5 MB. D
 
 ## Install
 
-Take the SP-16 ZIP, unzip it on your computer, and drag `Cirrus.clap` and the `Cirrus` folder into the `Plugins` folder at
-the root of the stick. The Mac build is a separate CLAP bundle.
+Unzip the SP-16 package on your computer and drag `Cirrus.clap` and the `Cirrus` folder into the `Plugins` folder at
+the root of the stick. Keep the other plug-ins in that folder. Eject the stick before removing it.
+In DriftOS, choose Cirrus in a track effect slot to process a loop, or load it on a **PLUGIN** track and
+select **Wave Cloud (notes)** to play the built-in waves from the pads.
 
 ## Build and test
 
