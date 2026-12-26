@@ -148,6 +148,7 @@ void Engine::reset()
     looper_.reset();
     stretcher_.reset();
     reverb_.clear();
+    diffuser_.clear();
     shifter_.clear();
     machine_.init(sampleRate_);
     voice_.reset();
@@ -171,7 +172,9 @@ void Engine::reset()
     at_ = 0;
     random_.state = 0x21;
     duck_ = 0.0f;
-    hushed_ = keep && ! woken_ && (choked_ ? ! moves() : hushed_);
+    hushed_ = silenced();
+    if (choked_) // its block never came, so this does what hush() would have done
+        wet_.now = 0.0f;
     choked_ = woken_ = false;
     ending_.reset();
     freezeLevel_ = frozen_ ? 1.0f : 0.0f;
@@ -267,6 +270,9 @@ void Engine::forget()
         texturesFilled_ = 0;
     }
     tailBlend_ = 0;
+    for (auto& v : view_.loudness)
+        v.store(0, std::memory_order_relaxed);
+    column_ = -1;
     publish(true); // before anyone may read again, or what the tape held would be taken for the new recording
     generation_.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -302,7 +308,8 @@ void Engine::hush()
     }
     if (! hushed_)
         return;
-    const bool heard = ! frozen_ && controls.source != kWavesOnly && peakOfBlock(in_[0], in_[1]) > 1e-5f;
+    // The hiss of an open input is no reason to start the triggers again.
+    const bool heard = ! frozen_ && controls.source != kWavesOnly && peakOfBlock(in_[0], in_[1]) > (controls.triggerOut ? kHeardInput : 1e-5f);
     hushed_ = ! (woken_ || heard);
 }
 
@@ -575,7 +582,7 @@ void Engine::change()
             frozen_ = true;
             hushed_ = standby_.hushed && ! woken_;
             freezeLevel_ = 1.0f;
-            holdFreeze_ = true;
+            holdFreeze_ = ! (hushed_ && controls.freeze); // silenced it may rest at once, and FREEZE be let go meanwhile
             holdBlocks_ = 0;
             tailStored_ = tailBlend_ = 0;
             const uint32_t number = standby_.number;
@@ -654,6 +661,7 @@ void Engine::freeze()
         {
             stopPlayers();
             forget();
+            quietOut_ = 0; // no rest before the picture has followed
         }
     }
     freezeLevel_ += ((frozen_ ? 1.0f : 0.0f) - freezeLevel_) * 0.5f * blockSeconds_; // two seconds
@@ -1192,6 +1200,7 @@ void Engine::block()
         show(showPart_, watched);
         showPart_ = (showPart_ + 1) % kShowParts;
         showed_ = watched || showPart_ != 0;
+        partsSeen_ = watched ? std::min(partsSeen_ + 1, kShowParts) : 0;
     }
     auto falling = [](std::atomic<uint8_t>& v, float peak) {
         const int x = static_cast<int>(std::min(peak, 1.0f) * 255.0f), old = v.load(std::memory_order_relaxed);
@@ -1208,8 +1217,8 @@ bool Engine::resting() const
 {
     if (quietOut_ == 0 || standbyState_.load(std::memory_order_relaxed) != kFreeBuffer)
         return false;
-    if (hushed_) // once the picture knows as well: its meters fall, and its page may just have been opened
-        return quietIn_ > 4 * kShowParts && quietOut_ > 4 * kShowParts && showed_ == watched
+    if (hushed_) // once the picture knows as well: its meters fall, its page may just have been opened, or FREEZE let go
+        return (controls.freeze || ! frozen_) && quietIn_ > 4 * kShowParts && quietOut_ > 4 * kShowParts && (watched ? partsSeen_ == kShowParts : ! showed_)
                && view_.input.load(std::memory_order_relaxed) == 0 && view_.output.load(std::memory_order_relaxed) == 0;
     if (frozen_)
         return false;

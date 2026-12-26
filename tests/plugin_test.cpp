@@ -485,9 +485,9 @@ struct Picture
                     return false;
         return true;
     }
-    bool same(Picture& b, int* wx = nullptr, int* wy = nullptr)
+    bool same(Picture& b, int* wx = nullptr, int* wy = nullptr, int fromRow = 0)
     {
-        for (int y = 0; y < kH; ++y)
+        for (int y = fromRow; y < kH; ++y)
             for (int x = 0; x < kW; ++x)
                 if (*at(x, y) != *b.at(x, y))
                 {
@@ -1276,7 +1276,7 @@ void testTogether()
     };
     for (int mode = 0; mode < 6; ++mode)
         for (int order = 0; order < 2; ++order)
-            for (int what = 0; what < 19; ++what)
+            for (int what = 0; what < 27; ++what)
             {
                 if (! mine())
                     continue;
@@ -1456,6 +1456,168 @@ void testTogether()
                     pass(1, true);
                     int x = 0, y = 0;
                     check(picture.same(first, &x, &y), "and is whole" + name + ", at " + std::to_string(x) + "," + std::to_string(y));
+                }
+                else if (what == 19)
+                {
+                    // Silenced, started again at another rate, and then FREEZE is let go: the recording is gone.
+                    start(p, mode, source, true);
+                    p.playing = false;
+                    p.run(44100, {}, {choke});
+                    p.deactivate();
+                    p.activate(48000.0);
+                    double left = p.run(44100, {}).peak();
+                    p.playing = order == 0;
+                    left = std::max(left, p.run(44100 * 3, {}, order == 0 ? std::vector<Timed>{at(off, 0)} : std::vector<Timed>{at(off, 0), at(key, 640)}).peak());
+                    check(left < kDust, "nor does it at another rate" + name + ": " + std::to_string(left));
+                }
+                else if (what == 20)
+                {
+                    // What sounds by itself stays silent after a reset, and when it is chosen in the silence.
+                    if (order == 0)
+                    {
+                        p.set("Source", 2.0);
+                        p.set("Right Out", 1.0);
+                    }
+                    p.set("Mode", mode);
+                    p.set("Mix", 1.0);
+                    p.activate();
+                    p.run(44100 * 2, music);
+                    p.playing = false;
+                    double left = p.run(44100 * 2, {}, {choke}).peak(320);
+                    if (order == 0)
+                        p.p->reset(p.p);
+                    left = std::max(left, p.run(44100 * 2, {}, order == 0 ? std::vector<Timed>{} : std::vector<Timed>{setParam(7, p.id("Right Out"), 1.0), setParam(9000, p.id("Source"), 2.0)}).peak());
+                    p.playing = true;
+                    const double back = p.run(44100 * 2, {}).peak();
+                    check(left < kDust && back > 0.002, "waves and triggers wait for the song" + name + ": " + std::to_string(left) + ", then " + std::to_string(back));
+                }
+                else if (what == 21)
+                {
+                    // A reset, or a start at another rate, before the block that STOP came in is over. Without FREEZE too.
+                    for (int64_t n = 1; n < 40; n += 6)
+                    {
+                        Plugin q;
+                        start(q, mode, source, order == 1);
+                        q.playing = false;
+                        q.run(n, {}, {choke}, {static_cast<int>(n)});
+                        if (order == 0)
+                            q.p->reset(q.p);
+                        else
+                        {
+                            q.deactivate();
+                            q.activate(48000.0);
+                        }
+                        const double left = q.run(44100 * 2, {}).peak();
+                        check(left < kDust, "a new start right after STOP" + name + ", " + std::to_string(n) + " frames: " + std::to_string(left));
+                    }
+                }
+                else if (what == 22)
+                {
+                    // Waves that are chosen in the silence are there when the song starts.
+                    p.set("Mode", mode);
+                    p.set("Mix", 1.0);
+                    p.activate();
+                    p.run(44100 * 2, music);
+                    p.playing = false;
+                    p.run(44100, {}, {choke});
+                    p.set("Source", 2.0);
+                    const double left = p.run(order == 0 ? 640 : 44100, {}).peak();
+                    p.playing = true;
+                    const double back = p.run(44100 * 2, {}).peak();
+                    check(left < kDust && back > 0.002, "waves chosen in the silence" + name + ": " + std::to_string(left) + ", then " + std::to_string(back));
+                }
+                else if (what == 23)
+                {
+                    // Started twice before it plays again
+                    start(p, mode, source, true);
+                    p.playing = false;
+                    p.run(44100, {}, {choke});
+                    p.deactivate();
+                    p.activate(48000.0);
+                    p.deactivate();
+                    p.activate(order == 0 ? 44100.0 : 96000.0);
+                    const double left = p.run(44100 * 2, {}).peak();
+                    p.playing = true;
+                    const double back = p.run(44100 * 4, {}).peak();
+                    check(left < kDust && back > 0.002, "started twice" + name + ": " + std::to_string(left) + ", then " + std::to_string(back));
+                }
+                else if (what == 24)
+                {
+                    // The page shows no recording that is gone: it looks like that of a Cirrus that never heard one.
+                    Picture shown[2];
+                    for (int fresh = 0; fresh < 2; ++fresh)
+                    {
+                        Plugin q;
+                        q.set("Mode", mode);
+                        q.activate();
+                        auto surface = shown[fresh].surface();
+                        sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+                        uint32_t ms = 1000;
+                        auto pass = [&](int pictures) {
+                            for (int i = 0; i < pictures; ++i)
+                            {
+                                // Like a host: a picture before the sound that follows, and then only those that are asked for.
+                                surface.now_ms = ms += 17;
+                                if (i == 0 || q.host.redraws > 0)
+                                {
+                                    q.host.redraws = 0;
+                                    q.screen->render(q.p, &surface, i == 0, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+                                }
+                                q.run(735, {});
+                            }
+                        };
+                        if (order == 0)
+                            q.screen->on_open(q.p, kW, kH);
+                        q.playing = false;
+                        if (fresh == 0)
+                        {
+                            q.playing = true;
+                            q.run(44100 * 3, music);
+                            q.set("Freeze", 1.0);
+                            q.run(22050, music);
+                            if (order == 0)
+                                pass(3);
+                            q.playing = false;
+                            if (order == 1)
+                                q.set("Freeze", 0.0);
+                        }
+                        q.run(44100 * 2, {}, {choke});
+                        if (order == 0)
+                            pass(300);
+                        q.set("Freeze", 0.0);
+                        if (order == 1) // a host that let it sleep has to be asked, and the first block must not send it back to sleep
+                        {
+                            const bool slept = q.run(22050, {}).sleeps > 0;
+                            q.host.forget();
+                            q.screen->on_open(q.p, kW, kH);
+                            const int asked = q.host.wakes;
+                            check(slept && asked > 0 && q.run(64, {}).sleeps == 0, "an opened page wakes it" + name);
+                        }
+                        pass(400);
+                    }
+                    int x = 0, y = 0; // the high clouds, above row 60, drift while something sounds
+                    check(shown[0].same(shown[1], &x, &y, 60), "no picture of what is gone" + name + ", at " + std::to_string(x) + "," + std::to_string(y));
+                }
+                else if (what == 25)
+                {
+                    // The hiss of an open input starts nothing that sounds by itself. A sound does.
+                    p.set("Right Out", 1.0);
+                    start(p, mode, source, false);
+                    p.playing = false;
+                    auto hiss = [](int64_t i, float& l, float& r) { l = r = (i * 7919 >> 4 & 1) != 0 ? 1.0f / 32768.0f : 0.0f; };
+                    p.run(640, {}, {choke});
+                    const double left = p.run(44100 * 3, hiss).peak();
+                    const double back = p.run(44100 * 2, music).peak();
+                    check(left < 0.0005 && back > 0.002, "hiss starts no triggers" + name + ": " + std::to_string(left) + ", then " + std::to_string(back));
+                }
+                else if (what == 26)
+                {
+                    // A reset alone leaves nothing of what sounded either: an effect that is switched off and on again.
+                    start(p, mode, source, false);
+                    p.playing = order == 0;
+                    p.p->reset(p.p);
+                    const double left = p.run(44100 * 2, [](int64_t f, float& l, float& r) { l = r = f % 64 < 32 ? 0.0005f : -0.0005f; }).peak(); // new sound wakes it
+                    check(left < 0.02, "a reset leaves nothing" + name + ": " + std::to_string(left));
                 }
                 else if (what == 14)
                 {
@@ -2061,7 +2223,7 @@ int main(int argc, char** argv)
         testStops();
         testShortest();
         testChokes();
-    testTogether();
+        testTogether();
         testState();
         testPresetsAndSplits(list);
         testSounds(list);

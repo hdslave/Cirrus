@@ -122,7 +122,9 @@ public:
     // song, or a live input that is not frozen out. What FREEZE holds is kept for them, and dropped when FREEZE is let go.
     void silence();
     // Is there something that the song would bring back?
-    bool hushed() const { return hushed_ && (frozen_ || controls.triggerOut || (wavesOn_ && ! wavesNeedNotes())); }
+    bool hushed() const { return silenced() && (frozen_ || soundsAlone()); }
+    // [main, while it stands still] The same for a recall that no block has taken in yet.
+    bool recallsHushed() const { return standbyState_.load(std::memory_order_acquire) == kReady ? standby_.hushed : hushed(); }
     void seed(bool held);
     void learnGain() { gain_.learn(); }
     // [audio, or while it stands still] Before reset(): what kind of track this is.
@@ -292,12 +294,14 @@ private:
     int lastTick_ = -1;
     bool wasPlaying_ = false, wasMoving_ = false;
     bool moves() const { return song_.playing || song_.moves; }
+    bool silenced() const { return ! woken_ && (choked_ ? ! moves() : hushed_); } // with what came since the last block
+    bool soundsAlone() const { return controls.triggerOut || (playsWaves() && ! wavesNeedNotes()); }
     int pulse_ = 0, pulseGap_ = 0;
 
     // Rest
     int quietIn_ = 0, quietOut_ = 0;
     static constexpr int kShowParts = 16;
-    int showPart_ = 0;
+    int showPart_ = 0, partsSeen_ = 0; // the next one, and how many since the page was opened
     bool showed_ = false;               // the picture still has something on it
     int16_t bands_[kOverview + 1] = {}; // first partial of each band in the picture of the spectrum
 

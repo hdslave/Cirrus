@@ -113,7 +113,7 @@ bool Cirrus::onActivate(double sampleRate)
         if (ready_ && waiting_.empty() && value(pFreeze) > 0.5)
         {
             waiting_ = frozen();
-            hushed = engine_.hushed();
+            hushed = engine_.recallsHushed();
         }
         ready_ = engine_.init(sampleRate);
         readyRate_ = sampleRate;
@@ -178,7 +178,9 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
     const bool stereo = p->audio_outputs[0].channel_count > 1 && p->audio_outputs[0].data32[1];
     float* const outR = stereo ? p->audio_outputs[0].data32[1] : nullptr;
 
-    // Something from the main thread may have ended the rest: another source, or a memory to play.
+    engine_.watched = screenOpen_.load(std::memory_order_relaxed);
+
+    // Something from the main thread may have ended the rest: another source, a memory to play, or its page.
     if (standing_ && ! engine_.resting())
         standing_ = false;
 
@@ -205,7 +207,6 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
         engine_.learnGain();
     }
 
-    engine_.watched = screenOpen_.load(std::memory_order_relaxed);
     double beat = 0.0, perFrame = 2.0 / sampleRate_;
     bool playing = false, moves = false;
     if (const clap_event_transport_t* t = p->transport)
@@ -245,6 +246,7 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
                 engine_.process(inL ? inL + from : kSilence, inL ? inR + from : kSilence, outL + from, outR ? outR + from : spare,
                                 static_cast<int>(n));
                 from += n;
+                unseen_ = true;
                 standing_ = engine_.untilBlock() == kBlock && engine_.resting();
             }
         },
@@ -268,6 +270,12 @@ clap_process_status Cirrus::onProcess(const clap_process_t* p)
             if (stillFor_ < 60)
                 screenChanged();
         }
+    }
+    if (standing_ && unseen_) // the last picture, however long nothing has been heard
+    {
+        unseen_ = false;
+        if (screenOpen_.load(std::memory_order_relaxed))
+            screenChanged();
     }
     const bool waits = engine_.hushed(); // for the song, among others, which wakes no plug-in that sleeps
     if (standing_ && ! waits)
@@ -396,6 +404,7 @@ void Cirrus::screenOpen(bool open)
 {
     screenOpen_.store(open, std::memory_order_relaxed);
     screenRendered(); // a request made while the page was closed must not block the next one
+    wake(); // the picture may be older than the rest
 }
 
 bool Cirrus::store(int i)

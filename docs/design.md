@@ -40,11 +40,22 @@ that plays is touched by it.
 ## STOP
 
 - The first STOP releases the notes, and echoes and reverb ring out. The second one is a choke (`NOTE_CHOKE` or CC 120), and
-  silences everything at once: notes, tape, echoes and reverb. What was heard last fades within three milliseconds.
-- FREEZE keeps its recording, but is not heard until a note, SEED or the start of the song. FREEZE let go before that drops
-  the recording, so it does not come back by surprise.
+  silences everything at once: notes, tape, echoes, reverb and the triggers on the right output. What was heard last fades
+  within three milliseconds.
+- With the song stopped, nothing sounds after that until a note, SEED or the start of the song, or a live input that is
+  recorded. What FREEZE holds comes back with them. FREEZE let go before that drops the recording, so it does not come back
+  by surprise. The hiss of an open input (below -50 dB) does not bring back the triggers on the right output.
 - While the song plays, a choke (a choke group, or BYPASS) ends the notes, and what FREEZE holds sounds on. No note would
   come to bring it back.
+- STOP, FREEZE, a note and PLAY may all come at the same frame. A choke therefore only fades what was heard and leaves a mark.
+  The rest is decided in one place, once per block, when FREEZE is known as well (`Engine::hush`).
+- A silenced Cirrus rests as soon as its meters have fallen, also with FREEZE on: the engine is not called, and its page is
+  not drawn again. While PLAY would bring something back it does not tell the host that it sleeps, since a song that starts
+  wakes no plug-in.
+- A reset or a start at another rate wakes nothing that STOP silenced. A reset also empties the diffuser. The first version
+  did not, so STRETCH and LOOP let up to half a second of old sound burst out of an effect that was switched off and on.
+- The output is written straight into a ring of five blocks, and the fade is that ring read backwards. So STOP costs nothing
+  while Cirrus plays.
 - An effect has to be told as well. A host that sends its effects no choke leaves them to ring out, or FREEZE to go on.
 
 ## Modes

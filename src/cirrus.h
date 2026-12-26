@@ -96,6 +96,7 @@ private:
     uint32_t seedsSeen_ = 0, learnsSeen_ = 0;
     bool seedSounding_ = false;
     bool standing_ = false; // the engine is at rest: it starts afresh at the first frame with a sound or an event
+    bool unseen_ = false;   // it has worked since the page was last told so
     uint32_t quietBlocks_ = 0, sinceDrawn_ = 0, stillFor_ = 0;
 };
 
