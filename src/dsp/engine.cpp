@@ -1327,8 +1327,6 @@ void Engine::show(int part, bool on)
 namespace
 {
 // The seven textures of each side and how fast their partials turn, one after the other.
-constexpr size_t kTextureBytes = 2 * (static_cast<size_t>(Spectral::kTextures) * Spectral::kHalf * sizeof(float) + Spectral::kHalf * sizeof(uint16_t));
-
 void packTextures(Recording& to, const float* const textures[2], const uint16_t* const turns[2], const bool blank[2])
 {
     const size_t levels = static_cast<size_t>(Spectral::textureFloats()) * sizeof(float);
@@ -1495,7 +1493,7 @@ bool Engine::recall(const Recording& from, bool hushed)
     standby_ = Standby();
     standby_.number = recalls_;
     standby_.mode = from.mode < kModes ? from.mode : static_cast<int>(kGrain);
-    standby_.textures = from.textures.size() == kTextureBytes;
+    standby_.textures = from.textures.size() == Recording::kTextureBytes;
     standby_.waves = from.waves;
     standby_.hushed = hushed;
     if (standby_.textures)
@@ -1541,8 +1539,9 @@ bool Engine::recall(const Recording& from, bool hushed)
         spare_.words = standby_.layout.words;
         spare_.stereo = from.stereo;
         std::memset(spare_.data, 0, Tape::wordsNeeded(spare_.words) * sizeof(int16_t));
-        std::memcpy(spare_.data, audio + skip * channels,
-                    static_cast<size_t>(frames) * static_cast<size_t>(channels) * sizeof(int16_t));
+        if (frames > 0)
+            std::memcpy(spare_.data, audio + skip * channels,
+                        static_cast<size_t>(frames) * static_cast<size_t>(channels) * sizeof(int16_t));
         std::memcpy(spare_.data + spare_.words, spare_.data, sizeof(int16_t) * static_cast<size_t>(Tape::kGuard * channels));
         spare_.recorded = frames;
         spare_.head = frames >= capacity ? 0 : frames;

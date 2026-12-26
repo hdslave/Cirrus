@@ -15,7 +15,7 @@ namespace cirrus
 namespace
 {
 constexpr int kFrames = 256; // in a block
-constexpr int kCompanded = 16;
+constexpr int kCompanded = Packed::kCompanded;
 constexpr int kLongRun = 20; // so many ones in a row mean that the plain number follows
 constexpr int kPlainBits = 22;
 
@@ -281,8 +281,9 @@ bool unpack(const Packed& from, Recording& to)
                 for (int k = 0; k < n; ++k)
                 {
                     const int32_t v = x[c][k];
+                    // Clamp before scaling so even a damaged word cannot overflow at shifts up to 15.
                     p[k * channels + c] = how == kCompanded ? MuLaw::value(std::clamp(v, -127, 127))
-                                                            : static_cast<int16_t>(std::clamp(v * (1 << std::min(how, 10)), -32768, 32767));
+                                                            : static_cast<int16_t>(std::clamp(v, -(32768 >> how), 32767 >> how) * (1 << how));
                 }
         }
         if (bits.past > 0)

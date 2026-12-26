@@ -11,6 +11,7 @@ namespace cirrus
 
 struct Packed
 {
+    static constexpr int kCompanded = 16; // 0..15 are shifts
     uint8_t mode = kGrain, character = kClean, length = kAutoLength;
     bool stereo = true;
     uint8_t waves = 0;

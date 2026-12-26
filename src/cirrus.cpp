@@ -496,7 +496,6 @@ const Packed& Cirrus::frozen()
 namespace
 {
 constexpr size_t kPicture = sizeof(Packed::picture), kRecordingHeader = 23 + kPicture;
-constexpr double kMostSeconds = 20.0; // more than the longest tape
 
 template <class T> void putLittle(uint8_t*& p, T v)
 {
@@ -588,7 +587,7 @@ bool Cirrus::readMore(const uint8_t* data, size_t size, const double*)
         p += kPicture;
         if (place > kSlots || seen[place] || r.waves > 128 || r.mode >= kModes || r.character >= kCharacters || r.length >= kBufferLengths ||
             ! (r.sampleRate >= 8000.0f && r.sampleRate <= 384000.0f) || r.frames < 0 ||
-            r.frames > kMostSeconds * static_cast<double>(r.sampleRate) || bytes > static_cast<size_t>(end - p) ||
+            r.frames > Engine::kLongest * (r.stereo ? 1.0 : 2.0) * r.sampleRate || bytes > static_cast<size_t>(end - p) ||
             textures > static_cast<size_t>(end - p) - bytes)
             return false;
         if (same > 0)
@@ -599,7 +598,9 @@ bool Cirrus::readMore(const uint8_t* data, size_t size, const double*)
             r = read_[same];
             r.mode = mode;
         }
-        else if ((bytes == 0) != (r.frames == 0) || bytes + textures == 0)
+        else if ((bytes == 0) != (r.frames == 0) || bytes + textures == 0 ||
+                 (bytes && (bytes < 2 || *p > Packed::kCompanded)) ||
+                 (textures && textures != Recording::kTextureBytes))
             return false;
         else
         {

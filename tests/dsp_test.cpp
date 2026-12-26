@@ -1378,6 +1378,15 @@ bool same(const Recording& a, const Recording& b)
 // Packing loses nothing, whatever is on the tape, and damaged bytes do no harm.
 void testPacking()
 {
+    // The encoder can factor out up to 15 bits, even on a clean tape.
+    for (int shift = 11; shift <= 15; ++shift)
+    {
+        Recording r, back;
+        r.frames = kBlock;
+        r.audio.resize(2 * kBlock);
+        r.audio[1] = static_cast<int16_t>(-(1 << shift));
+        check(unpack(pack(r), back) && same(r, back), "restore all " + std::to_string(shift) + " low bits");
+    }
     Random random;
     random.state = 4711;
     for (int i = 0; i < 400; ++i)

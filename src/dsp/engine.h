@@ -82,6 +82,7 @@ enum Route
 // A recording kept outside the engine: a memory slot, or the frozen buffer in a saved project.
 struct Recording
 {
+    static constexpr size_t kTextureBytes = 2 * (Spectral::textureFloats() * sizeof(float) + Spectral::kHalf * sizeof(uint16_t));
     uint8_t mode = kGrain;
     uint8_t character = kClean, length = kAutoLength; // when it was made: how long the tape is
     bool stereo = true;

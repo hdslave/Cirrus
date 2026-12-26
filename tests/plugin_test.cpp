@@ -734,6 +734,10 @@ void testState()
             check(d.run(48000, {}).peak(8000) > 0.005, "sounds at 48 kHz");
             // Damaged data changes nothing
             const std::vector<uint8_t> own = c.save();
+            auto damaged = saved;
+            const size_t audio = 3 + 12 * static_cast<size_t>(saved[1] | saved[2] << 8) + 1 + 23 + 48;
+            damaged.at(audio) = 255;
+            check(! c.load(damaged) && c.save() == own, "an invalid tape encoding cannot replace a working state");
             Rng rng{5};
             for (int i = 0; i < 60; ++i)
             {
@@ -784,6 +788,22 @@ void testHosts()
             std::memcpy(&n, &state[at], 4);
         return n;
     };
+    {
+        Plugin mono;
+        mono.set("Buffer", 5.0);
+        mono.set("Channels", 1.0);
+        mono.activate();
+        mono.run(32 * 44100, [](int64_t f, float& l, float& r) { l = r = (f & 64) ? 0.2f : -0.2f; });
+        mono.set("Freeze", 1.0);
+        mono.run(4410, {});
+        const auto tape = mono.save();
+        check(frames(tape) > 31 * 44100, "a full mono tape holds nearly 32 seconds");
+        Plugin restored;
+        check(restored.load(tape), "load the full mono tape");
+        restored.activate();
+        restored.run(4410, {});
+        check(restored.save() == tape, "a full mono tape survives project reload");
+    }
     Plugin a;
     a.set("Freeze", 0.0);
     a.set("Buffer", 5.0); // 16 seconds
