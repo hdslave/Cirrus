@@ -8,7 +8,11 @@ It covers what two well-known Eurorack texture modules do, and is built on their
 ([credits](THIRD_PARTY.md)). The modules run at 24 to 48 kHz depending on their quality setting, and as low as 16 kHz.
 Cirrus runs at the SP-16's full 44.1 kHz in every mode and every character.
 
-**Version 0.1.0** has been played on an SP-16 running DriftOS. The automated tests run on a Mac and an
+[**Download Cirrus 0.1.0 for the SP-16**](https://github.com/hdslave/Cirrus/releases/download/v0.1.0/Cirrus-0.1.0-SP-16.zip)
+· [Release notes](https://github.com/hdslave/Cirrus/releases/tag/v0.1.0)
+· [SHA-256](https://github.com/hdslave/Cirrus/releases/download/v0.1.0/SHA256SUMS.txt)
+
+Version 0.1.0 has been played on an SP-16 running DriftOS. The automated tests run on a Mac and an
 emulated Cortex-A9. The [instruction counts](#cost) are from emulation.
 
 ![Grain mode on the Play tab](docs/panel/mode-grain.png)
